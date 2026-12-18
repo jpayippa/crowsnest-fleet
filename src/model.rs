@@ -1031,7 +1031,9 @@ pub fn stale_for(
     if w.source == "pane" && w.detail.contains("busy") {
         return None;
     }
-    if pipe.is_some_and(Pipeline::is_live) {
+    if pipe.is_some_and(Pipeline::is_live)
+        || (w.is_remote_child() && w.source == "run-step" && w.fm_state == "working")
+    {
         return None;
     }
     if let Some(until) = w.wait_until {
@@ -1097,6 +1099,21 @@ mod tests {
             derive_state(&w, Some(&live), 0, &th()),
             WorkerState::Working
         );
+    }
+
+    #[test]
+    fn remote_worker_with_running_step_is_not_stale() {
+        let mut w = worker("working");
+        w.parent = Some("office".into());
+        w.host = Some("office-box".into());
+        w.source = "run-step".into();
+        w.last_event.as_mut().unwrap().age_secs = Some(41 * 60);
+        assert_eq!(derive_state(&w, None, 0, &th()), WorkerState::Working);
+        w.source = "status-log".into();
+        assert_eq!(derive_state(&w, None, 0, &th()), WorkerState::Stale);
+        w.source = "run-step".into();
+        w.host = None;
+        assert_eq!(derive_state(&w, None, 0, &th()), WorkerState::Stale);
     }
 
     #[test]
