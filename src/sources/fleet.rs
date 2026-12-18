@@ -2,7 +2,8 @@
 //! `fm-fleet-snapshot.v1`). This is firstmate's documented machine contract;
 //! crowsnest never reads firstmate's state files directly.
 
-use crate::model::{Fleet, HeldCall, LastEvent, Worker};
+use crate::exec::valid_route as safe_name;
+use crate::model::{Fleet, HeldCall, LastEvent, RemoteSecondmate, Worker};
 use crate::timefmt;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -123,7 +124,26 @@ fn truthy(v: &serde_json::Value) -> bool {
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct SecondmateCurrent {
+    registry: Registry,
     records: Vec<SecondmateRecord>,
+}
+
+/// Firstmate's own parse of the home's `data/secondmates.md`.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Registry {
+    records: Vec<RegistryRecord>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RegistryRecord {
+    id: String,
+    host: Option<String>,
+    root: Option<String>,
+    home: Option<String>,
+    remote: bool,
+    registry_error: serde_json::Value,
 }
 
 #[derive(Deserialize, Default)]
@@ -251,6 +271,7 @@ pub fn parse(json: &str) -> Result<Fleet, String> {
             wait_until: last.and_then(|e| timefmt::find_until(&e.raw)),
             parent: None,
             endpoint_exists: t.endpoint.exists,
+            host: None,
         };
         if truthy(&t.hints.pending_decision) && w.open_decisions.is_empty() {
             w.open_decisions.push("decision".into());
@@ -316,12 +337,49 @@ pub fn parse(json: &str) -> Result<Fleet, String> {
             age_days: None,
         });
 
+    let remote_secondmates = snap
+        .secondmate_current
+        .registry
+        .records
+        .iter()
+        .filter_map(remote_secondmate)
+        .collect();
+
     Ok(Fleet {
         generated,
         workers,
         held,
         next,
+        remote_secondmates,
     })
+}
+
+/// A registry entry for a second mate on another machine, when every part
+/// of its route is safe to hand to `fm-on.sh` and `ssh`: the same checks
+/// `fm-on.sh` makes before it connects. Local entries and unsafe or
+/// erroneous ones are left out.
+fn remote_secondmate(r: &RegistryRecord) -> Option<RemoteSecondmate> {
+    if !r.remote || !r.registry_error.is_null() || !safe_name(&r.id) {
+        return None;
+    }
+    let host = r.host.clone().filter(|h| safe_name(h))?;
+    let root = r.root.clone().filter(|p| fm_on_path(p))?;
+    let home = r.home.clone().filter(|p| fm_on_path(p))?;
+    Some(RemoteSecondmate {
+        id: r.id.clone(),
+        host,
+        root,
+        home,
+    })
+}
+
+/// A remote path as `fm-on.sh` accepts one: absolute, with no traversal,
+/// no empty components and no control characters.
+fn fm_on_path(p: &str) -> bool {
+    p.starts_with('/')
+        && !p.contains("//")
+        && p.split('/').all(|c| c != "." && c != "..")
+        && !p.chars().any(char::is_control)
 }
 
 #[cfg(test)]
@@ -378,6 +436,74 @@ mod tests {
             !fleet.workers[0].blocked_event,
             "blocked_event comes from hints, not the list"
         );
+    }
+
+    /// The registry part of a snapshot: one local, one remote, and remote
+    /// entries whose routes are unsafe or that firstmate could not parse.
+    fn with_registry(records: &str) -> String {
+        let mut v: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
+        v["secondmate_current"]["registry"]["records"] =
+            serde_json::from_str(&format!("[{records}]")).unwrap();
+        v.to_string()
+    }
+
+    #[test]
+    fn remote_secondmates_come_from_the_registry() {
+        // The recorded snapshot names two local second mates and no remote one.
+        assert!(parse(FIXTURE).unwrap().remote_secondmates.is_empty());
+        let json = with_registry(
+            r#"
+            {"id": "millwork", "home": "/h/millwork", "host": null, "root": null, "remote": false, "registry_error": null},
+            {"id": "office", "home": "/srv/fm-homes/office", "host": "fm-office", "root": "/srv/firstmate", "remote": true, "registry_error": null},
+            {"id": "bad-host", "home": "/srv/h", "host": "-oProxyCommand=x", "root": "/srv/fm", "remote": true, "registry_error": null},
+            {"id": "bad-path", "home": "/srv/../etc", "host": "fm-b", "root": "/srv/fm", "remote": true, "registry_error": null},
+            {"id": "spaced", "home": "/srv/fm homes/it's", "host": "fm-c", "root": "/srv/fm", "remote": true, "registry_error": null},
+            {"id": "control", "home": "/srv/a\u0007b", "host": "fm-c", "root": "/srv/fm", "remote": true, "registry_error": null},
+            {"id": "relative", "home": "homes/x", "host": "fm-d", "root": "/srv/fm", "remote": true, "registry_error": null},
+            {"id": "no-host", "home": "/srv/h", "host": null, "root": "/srv/fm", "remote": true, "registry_error": null},
+            {"id": "broken", "home": "/srv/h", "host": "fm-e", "root": "/srv/fm", "remote": true, "registry_error": "malformed"}
+            "#,
+        );
+        let fleet = parse(&json).unwrap();
+        assert_eq!(
+            fleet.remote_secondmates,
+            vec![
+                RemoteSecondmate {
+                    id: "office".into(),
+                    host: "fm-office".into(),
+                    root: "/srv/firstmate".into(),
+                    home: "/srv/fm-homes/office".into(),
+                },
+                RemoteSecondmate {
+                    id: "spaced".into(),
+                    host: "fm-c".into(),
+                    root: "/srv/fm".into(),
+                    home: "/srv/fm homes/it's".into(),
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn route_names_and_paths_are_checked() {
+        for ok in ["office", "fm-arch-dev", "a.b_c-1"] {
+            assert!(safe_name(ok), "{ok}");
+        }
+        for bad in ["", "-x", "a b", "a;b", "a/b", "a$b"] {
+            assert!(!safe_name(bad), "{bad:?}");
+        }
+        for ok in [
+            "/",
+            "/home/me/firstmate-homes/office",
+            "/srv/fm+1@x",
+            "/home/me/fm homes/office",
+            "/a'b~:,=",
+        ] {
+            assert!(fm_on_path(ok), "{ok}");
+        }
+        for bad in ["", "rel/x", "/a//b", "/a/../b", "/a/./b", "/a\nb", "/a\tb"] {
+            assert!(!fm_on_path(bad), "{bad:?}");
+        }
     }
 
     #[test]

@@ -77,11 +77,12 @@ pub enum Setting {
     FleetSeconds,
     PipelineSeconds,
     GithubSeconds,
+    RemoteSeconds,
     Ascii,
 }
 
 impl Setting {
-    pub const ALL: [Setting; 11] = [
+    pub const ALL: [Setting; 12] = [
         Setting::StaleMinutes,
         Setting::ParkedMinutes,
         Setting::WaitGraceMinutes,
@@ -92,12 +93,16 @@ impl Setting {
         Setting::FleetSeconds,
         Setting::PipelineSeconds,
         Setting::GithubSeconds,
+        Setting::RemoteSeconds,
         Setting::Ascii,
     ];
 
     pub fn section(self) -> &'static str {
         match self {
-            Setting::FleetSeconds | Setting::PipelineSeconds | Setting::GithubSeconds => "refresh",
+            Setting::FleetSeconds
+            | Setting::PipelineSeconds
+            | Setting::GithubSeconds
+            | Setting::RemoteSeconds => "refresh",
             Setting::Ascii => "display",
             _ => "thresholds",
         }
@@ -115,6 +120,7 @@ impl Setting {
             Setting::FleetSeconds => "fleet_seconds",
             Setting::PipelineSeconds => "pipeline_seconds",
             Setting::GithubSeconds => "github_seconds",
+            Setting::RemoteSeconds => "remote_seconds",
             Setting::Ascii => "ascii",
         }
     }
@@ -132,6 +138,7 @@ impl Setting {
             Setting::FleetSeconds => "--fleet-interval",
             Setting::PipelineSeconds => "--pipeline-interval",
             Setting::GithubSeconds => "--github-interval",
+            Setting::RemoteSeconds => "--remote-interval",
             Setting::Ascii => "--ascii",
         }
     }
@@ -161,6 +168,7 @@ impl Setting {
             Setting::FleetSeconds => (10, 3600),
             Setting::PipelineSeconds => (5, 3600),
             Setting::GithubSeconds => (30, 3600),
+            Setting::RemoteSeconds => (15, 3600),
             Setting::Ascii => (0, 1),
         }
     }
@@ -178,6 +186,7 @@ impl Setting {
             Setting::FleetSeconds => &[10, 15, 20, 30, 45, 60, 90, 120, 300, 600],
             Setting::PipelineSeconds => &[5, 10, 15, 20, 30, 60, 120, 300],
             Setting::GithubSeconds => &[30, 45, 60, 90, 120, 180, 300, 600],
+            Setting::RemoteSeconds => &[15, 20, 30, 45, 60, 90, 120, 300, 600],
             Setting::Ascii => &[0, 1],
         }
     }
@@ -219,6 +228,7 @@ impl Setting {
             Setting::FleetSeconds => s.fleet_seconds,
             Setting::PipelineSeconds => s.pipeline_seconds,
             Setting::GithubSeconds => s.github_seconds,
+            Setting::RemoteSeconds => s.remote_seconds,
             Setting::Ascii => s.ascii as u64,
         }
     }
@@ -235,6 +245,7 @@ impl Setting {
             Setting::FleetSeconds => s.fleet_seconds = v,
             Setting::PipelineSeconds => s.pipeline_seconds = v,
             Setting::GithubSeconds => s.github_seconds = v,
+            Setting::RemoteSeconds => s.remote_seconds = v,
             Setting::Ascii => s.ascii = v != 0,
         }
     }
@@ -285,6 +296,8 @@ pub struct Settings {
     pub pipeline_seconds: u64,
     /// Seconds between GitHub reads while something there is live.
     pub github_seconds: u64,
+    /// Seconds between reads of the remote second mates and their machines.
+    pub remote_seconds: u64,
     pub ascii: bool,
     pub runners: RunnerSettings,
 }
@@ -305,6 +318,7 @@ impl Default for Settings {
             fleet_seconds: 60,
             pipeline_seconds: 15,
             github_seconds: 60,
+            remote_seconds: 60,
             ascii: false,
             runners: RunnerSettings::default(),
         }

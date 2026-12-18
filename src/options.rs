@@ -177,6 +177,7 @@ pub fn items(
             Setting::FleetSeconds,
             Setting::PipelineSeconds,
             Setting::GithubSeconds,
+            Setting::RemoteSeconds,
         ]
         .into_iter()
         .map(|s| setting_item(s, file, overrides))
@@ -424,9 +425,10 @@ fn value_text(s: Setting, v: u64) -> String {
         | Setting::RunnerPickupMinutes => format!("{v} min"),
         Setting::RunnerOverdueFactor => format!("{}x", s.show(v)),
         Setting::RunnerIdleCpuSeconds => format!("{} s", s.show(v)),
-        Setting::FleetSeconds | Setting::PipelineSeconds | Setting::GithubSeconds => {
-            format!("{v} s")
-        }
+        Setting::FleetSeconds
+        | Setting::PipelineSeconds
+        | Setting::GithubSeconds
+        | Setting::RemoteSeconds => format!("{v} s"),
         Setting::Ascii => if v != 0 { "ascii" } else { "unicode" }.into(),
     }
 }
@@ -472,6 +474,10 @@ fn setting_item(s: Setting, file: &Settings, overrides: &Overrides) -> Item {
         Setting::GithubSeconds => (
             "GitHub every",
             "Time between GitHub reads while a PR, busy runner or queued job is on screen (5 min otherwise). Unchanged answers cost nothing, and reads slow down by themselves when the shared 5000/h budget runs low.",
+        ),
+        Setting::RemoteSeconds => (
+            "remotes every",
+            "Time between reads of each remote second mate's workers (through fm-on.sh) and its machine's health (over ssh). Only used when the registry names one; --no-remote turns them off.",
         ),
         Setting::Ascii => (
             "glyphs",

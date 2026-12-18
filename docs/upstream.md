@@ -1,5 +1,8 @@
 # Crowsnest and firstmate upstream
 
+> This repository is a privately kept, modified copy of [friesentius/crowsnest](https://github.com/friesentius/crowsnest) (see [NOTICE](../NOTICE)); what follows is the original project's note about firstmate upstream.
+> The remote second mate reads added here also use only documented contracts: the registry as `fm-fleet-snapshot.v1` reports it, `bin/fm-on.sh`, and read-only `ssh`.
+
 Crowsnest lives in its own repository for now.
 It is built so that it could be offered to [kunchenguid/firstmate](https://github.com/kunchenguid/firstmate) later, in whatever shape the maintainers prefer.
 Nothing has been proposed upstream yet.

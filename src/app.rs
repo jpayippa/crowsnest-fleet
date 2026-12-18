@@ -169,6 +169,9 @@ pub struct App {
     changes: BTreeMap<String, Seen>,
     /// A fleet reading has been observed: later new rows are changes.
     seeded: bool,
+    /// The remote second mates whose own fleet had been read at the last
+    /// observation: later new rows under them are changes.
+    met_remotes: BTreeSet<String>,
 }
 
 /// A fleet read older than this is overdue, at the default fleet interval.
@@ -214,6 +217,7 @@ impl App {
             read_overdue_secs: DEFAULT_READ_OVERDUE_SECS,
             changes: BTreeMap::new(),
             seeded: false,
+            met_remotes: BTreeSet::new(),
         };
         app.sync();
         app
@@ -228,12 +232,16 @@ impl App {
             return;
         }
         let rows = all_rows(snap, &self.thresholds);
-        // On the first reading rows are only being met, not changing.
-        let known = self.seeded;
         let mut seen = BTreeMap::new();
         for r in &rows {
+            // On the first reading of a fleet, the local one or a remote
+            // second mate's, rows are only being met, not changing.
+            let known = match &r.worker.parent {
+                Some(p) if r.worker.is_remote_child() => self.met_remotes.contains(p),
+                _ => self.seeded,
+            };
             let fingerprint = fingerprint(r);
-            let id = &r.worker.id;
+            let id = &r.worker.key();
             let entry = match self.changes.remove(id) {
                 Some(mut s) => {
                     match s.fingerprint.update(fingerprint) {
@@ -256,6 +264,12 @@ impl App {
         }
         self.changes = seen;
         self.seeded = true;
+        self.met_remotes = snap
+            .remotes
+            .iter()
+            .filter(|r| r.fleet.is_some())
+            .map(|r| r.id.clone())
+            .collect();
     }
 
     /// Seconds since this worker's row last changed, as of `now`.
@@ -477,7 +491,7 @@ impl App {
 
     fn move_row(&mut self, action: Action, rows: &[Row]) {
         let idx = self.selected_index(rows);
-        let pick = |i: usize| rows.get(i).map(|r| r.worker.id.clone());
+        let pick = |i: usize| rows.get(i).map(|r| r.worker.key());
         match action {
             Action::Up => self.selected = pick(idx.map_or(0, |i| i.saturating_sub(1))),
             Action::Down => {
@@ -563,7 +577,7 @@ impl App {
         Some(
             self.selected
                 .as_ref()
-                .and_then(|id| rows.iter().position(|r| &r.worker.id == id))
+                .and_then(|id| rows.iter().position(|r| &r.worker.key() == id))
                 .unwrap_or(0),
         )
     }
@@ -701,7 +715,8 @@ fn fingerprint(r: &Row) -> Fingerprint {
     }
 }
 
-/// Every worker with its derived state, most urgent first.
+/// Every worker with its derived state, most urgent first. A remote second
+/// mate's own workers follow its row, most urgent first among them.
 pub fn all_rows<'a>(snap: &'a Snapshot, th: &Thresholds) -> Vec<Row<'a>> {
     let Some(fleet) = &snap.fleet else {
         return Vec::new();
@@ -710,7 +725,11 @@ pub fn all_rows<'a>(snap: &'a Snapshot, th: &Thresholds) -> Vec<Row<'a>> {
         .workers
         .iter()
         .map(|w| {
-            let pipeline = snap.pipelines.get(&w.id);
+            // A remote worker's pipeline runs on its own machine, and a
+            // local task of the same name is not it.
+            let pipeline = (!w.is_remote_child())
+                .then(|| snap.pipelines.get(&w.id))
+                .flatten();
             let (state, stale) = classify(w, pipeline, snap.now, th);
             let pr_url = w
                 .pr_url
@@ -726,7 +745,27 @@ pub fn all_rows<'a>(snap: &'a Snapshot, th: &Thresholds) -> Vec<Row<'a>> {
         })
         .collect();
     rows.sort_by_key(|r| r.state);
-    rows
+    let (mut remote, top): (Vec<Row>, Vec<Row>) =
+        rows.into_iter().partition(|r| r.worker.is_remote_child());
+    if remote.is_empty() {
+        return top;
+    }
+    let mut out = Vec::with_capacity(top.len() + remote.len());
+    for r in top {
+        let id = r.worker.id.clone();
+        let is_parent = r.worker.parent.is_none() && r.worker.kind == "secondmate";
+        out.push(r);
+        if is_parent {
+            let (mine, rest): (Vec<Row>, Vec<Row>) = remote
+                .into_iter()
+                .partition(|c| c.worker.parent.as_deref() == Some(id.as_str()));
+            out.extend(mine);
+            remote = rest;
+        }
+    }
+    // Workers whose second mate's row is gone still show, last.
+    out.extend(remote);
+    out
 }
 
 /// Each runner's key for [`App::apply`]: its directory.
@@ -774,6 +813,125 @@ mod tests {
             }),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn remote_workers_follow_their_second_mate_and_keep_their_own_keys() {
+        let mut s = snap();
+        let now = s.now;
+        let fleet = s.fleet.as_mut().unwrap();
+        let remote = |id: &str, state: &str| Worker {
+            id: id.into(),
+            fm_state: state.into(),
+            parent: Some("office".into()),
+            host: Some("fm-office".into()),
+            ..Default::default()
+        };
+        fleet.workers.push(Worker {
+            id: "office".into(),
+            kind: "secondmate".into(),
+            fm_state: "no_active_work".into(),
+            ..Default::default()
+        });
+        let mut asking = remote("r-asks", "working");
+        asking.open_decisions = vec!["k".into()];
+        // Same id as a local worker, whose pipeline it must not take.
+        let mut twin = remote("b-work", "done");
+        twin.last_event = Some(crate::model::LastEvent {
+            at: Some(now - 60),
+            ..Default::default()
+        });
+        fleet.workers.push(twin);
+        fleet.workers.push(asking);
+        s.pipelines.insert(
+            "b-work".into(),
+            crate::model::Pipeline {
+                status: "running".into(),
+                ..Default::default()
+            },
+        );
+        let rows = all_rows(&s, &Thresholds::new(1800));
+        let keys: Vec<String> = rows.iter().map(|r| r.worker.key()).collect();
+        assert_eq!(
+            keys,
+            [
+                "asks",
+                "b-work",
+                "a-done",
+                "idle",
+                "office",
+                "office/r-asks",
+                "office/b-work"
+            ]
+        );
+        assert!(rows[1].pipeline.is_some());
+        assert!(rows[6].pipeline.is_none());
+        assert_eq!(rows[6].state, WorkerState::Done);
+
+        // Selecting the remote row selects it, not the local one.
+        let mut app = App::default();
+        app.observe(&s);
+        for _ in 0..6 {
+            app.apply(Action::Down, &s);
+        }
+        assert_eq!(app.selected.as_deref(), Some("office/b-work"));
+        assert_eq!(app.selected_index(&rows), Some(6));
+        // Each is dated by its own reading.
+        assert_eq!(app.changed_ago("office/b-work", s.now), Some(60));
+        assert_eq!(app.changed_ago("b-work", s.now), None);
+    }
+
+    #[test]
+    fn a_remote_read_after_the_local_fleet_is_met_not_changed() {
+        let mut s = snap();
+        s.now = 1_000_000;
+        s.fleet.as_mut().unwrap().workers.push(Worker {
+            id: "office".into(),
+            kind: "secondmate".into(),
+            fm_state: "no_active_work".into(),
+            ..Default::default()
+        });
+        let mut app = App::default();
+        // The local fleet is read first; the remote tier has not read yet.
+        app.observe(&s);
+        // Its first read finds a worker whose row last changed 20m ago.
+        s.now += 5;
+        let remote = |id: &str, at: i64| Worker {
+            id: id.into(),
+            fm_state: "working".into(),
+            parent: Some("office".into()),
+            host: Some("fm-office".into()),
+            last_event: Some(crate::model::LastEvent {
+                at: Some(at),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let office = s.fleet.as_ref().unwrap().workers.len() - 1;
+        s.fleet
+            .as_mut()
+            .unwrap()
+            .workers
+            .insert(office + 1, remote("fix", s.now - 20 * 60));
+        s.remotes = vec![crate::model::RemoteFleet {
+            id: "office".into(),
+            host: "fm-office".into(),
+            fleet: Some(Fleet::default()),
+            ..Default::default()
+        }];
+        app.observe(&s);
+        assert_eq!(app.changed_ago("office/fix", s.now), Some(20 * 60));
+        assert_eq!(app.last_change_ago(s.now), Some(20 * 60));
+        // A worker that turns up on a later read of the same remote is new.
+        s.now += 30;
+        s.fleet
+            .as_mut()
+            .unwrap()
+            .workers
+            .insert(office + 1, remote("next", s.now - 3600));
+        app.observe(&s);
+        assert_eq!(app.changed_ago("office/next", s.now), Some(0));
+        assert_eq!(app.changed_ago("office/fix", s.now), Some(20 * 60 + 30));
     }
 
     #[test]

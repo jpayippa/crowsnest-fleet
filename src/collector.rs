@@ -11,6 +11,7 @@
 //! | ↳ history| completed runs every 10 min, or when a watched run finishes; each run's jobs once, kept on disk between starts |
 //! | ↳ runners API | 5 min per repository                                    |
 //! | quota    | 5 min                                                        |
+//! | remote   | 60 s (`remote_seconds`): each remote second mate's fleet through `fm-on.sh`, and its machine's health over `ssh`, all at once |
 //!
 //! A tier never overlaps itself, keeps its last good data on failure,
 //! records the failure so the UI can show it, and backs off while its reads
@@ -27,6 +28,7 @@ use crate::sources::{
     ghapi::{self, Client, GhError},
     history::RepoCache,
     host::{self, HostReader},
+    remote,
     runners::{self, Discovery},
 };
 use crate::timefmt::now_epoch;
@@ -56,6 +58,10 @@ pub struct Config {
     pub github: bool,
     pub quota: bool,
     pub quota_providers: Vec<String>,
+    /// Read the remote second mates the home's registry names.
+    pub remote: bool,
+    /// Between reads of every remote second mate's fleet and machine.
+    pub remote_interval: Duration,
 }
 
 pub type Shared = Arc<Mutex<Snapshot>>;
@@ -76,6 +82,7 @@ struct Intervals {
     fleet: AtomicU64,
     pipeline: AtomicU64,
     github: AtomicU64,
+    remote: AtomicU64,
 }
 
 impl Intervals {
@@ -114,12 +121,19 @@ impl Handle {
         let _ = self.runners_waker.send(());
     }
 
-    /// Change the fleet, pipeline and GitHub cadences; each tier picks the
-    /// new one up on its next check.
-    pub fn set_intervals(&self, fleet: Duration, pipeline: Duration, github: Duration) {
+    /// Change the fleet, pipeline, GitHub and remote cadences; each tier
+    /// picks the new one up on its next check.
+    pub fn set_intervals(
+        &self,
+        fleet: Duration,
+        pipeline: Duration,
+        github: Duration,
+        remote: Duration,
+    ) {
         Intervals::set(&self.intervals.fleet, fleet);
         Intervals::set(&self.intervals.pipeline, pipeline);
         Intervals::set(&self.intervals.github, github);
+        Intervals::set(&self.intervals.remote, remote);
     }
 }
 
@@ -624,6 +638,7 @@ pub fn start(cfg: Config, changed: Sender<()>) -> (Shared, Handle) {
     Intervals::set(&intervals.fleet, cfg.fleet_interval);
     Intervals::set(&intervals.pipeline, cfg.pipeline_interval);
     Intervals::set(&intervals.github, cfg.github_interval);
+    Intervals::set(&intervals.remote, cfg.remote_interval);
     let mut wakers = Vec::new();
     let mut channel = || {
         let (tx, rx) = mpsc::channel();
@@ -636,8 +651,13 @@ pub fn start(cfg: Config, changed: Sender<()>) -> (Shared, Handle) {
     let (pipe_tx, pipe_rx) = channel();
     let (gh_tx, gh_rx) = channel();
     let (_, quota_rx) = channel();
+    let (remote_tx, remote_rx) = channel();
     // The PR URLs the gh tier last set out to read.
     let gh_read: Arc<Mutex<Vec<String>>> = Arc::default();
+    // The fleet of the watched home alone, before the remote second mates'
+    // workers are merged into it.
+    let local_fleet: Arc<Mutex<Option<Fleet>>> = Arc::default();
+    let remote_gh = (gh_read.clone(), gh_tx.clone());
 
     // Host.
     {
@@ -700,6 +720,7 @@ pub fn start(cfg: Config, changed: Sender<()>) -> (Shared, Handle) {
         let intervals = intervals.clone();
         let paused2 = paused.clone();
         let (gh_read, gh_tx) = (gh_read.clone(), gh_tx.clone());
+        let local_fleet = local_fleet.clone();
         spawn_tier(
             "fleet",
             shared.clone(),
@@ -721,7 +742,22 @@ pub fn start(cfg: Config, changed: Sender<()>) -> (Shared, Handle) {
                 last_run = Some(Instant::now());
                 match sources::read_fleet(&cfg2.fm_home, &cfg2.cache_dir) {
                     Ok(fleet) => {
+                        let merged = {
+                            let mut local = local_fleet.lock().unwrap();
+                            // A second mate added to or dropped from the
+                            // registry: read the remotes now.
+                            if local.as_ref().map(|f| &f.remote_secondmates)
+                                != Some(&fleet.remote_secondmates)
+                            {
+                                let _ = remote_tx.send(());
+                            }
+                            *local = Some(fleet);
+                            local.clone()
+                        };
                         let mut s = shared.lock().unwrap();
+                        let fleet = merged
+                            .map(|f| remote::merge(&f, &s.remotes))
+                            .unwrap_or_default();
                         let prev = s.fleet.replace(fleet);
                         // New tasks or PRs: read them now. Otherwise the
                         // tiers' own timers keep their single cadence.
@@ -925,6 +961,70 @@ pub fn start(cfg: Config, changed: Sender<()>) -> (Shared, Handle) {
         );
     }
 
+    // Remote second mates: their own fleets and their machines' health. A
+    // turn waits on its slowest machine, never on the local tiers.
+    if cfg.remote {
+        let shared = shared.clone();
+        let fm_home = cfg.fm_home.clone();
+        let intervals = intervals.clone();
+        let paused2 = paused.clone();
+        let (gh_read, gh_tx) = remote_gh;
+        let mut last_run: Option<Instant> = None;
+        spawn_tier(
+            "remote",
+            shared.clone(),
+            changed.clone(),
+            remote_rx,
+            paused.clone(),
+            || Duration::from_secs(2),
+            move |forced| {
+                let local = local_fleet.lock().unwrap().clone();
+                let registry = local
+                    .as_ref()
+                    .map(|f| f.remote_secondmates.clone())
+                    .unwrap_or_default();
+                if registry.is_empty() {
+                    let mut s = shared.lock().unwrap();
+                    // Every remote left the registry: forget them.
+                    if !s.remotes.is_empty() || !s.remote_hosts.is_empty() {
+                        s.remotes.clear();
+                        s.remote_hosts.clear();
+                        if let Some(f) = &local {
+                            s.fleet = Some(f.clone());
+                        }
+                        s.fresh.remove("remote");
+                    }
+                    return Read::Skipped;
+                }
+                let since = last_run.map(|t| t.elapsed());
+                let due = match since {
+                    None => true,
+                    Some(e) if forced => e >= Duration::from_secs(3),
+                    Some(_) if paused2.load(Ordering::Relaxed) => false,
+                    Some(e) => e >= Intervals::get(&intervals.remote),
+                };
+                if !due {
+                    return Read::Skipped;
+                }
+                last_run = Some(Instant::now());
+                let turn = remote::read_all(&fm_home, &registry);
+                let mut guard = shared.lock().unwrap();
+                let s = &mut *guard;
+                let (remotes, hosts) = (&mut s.remotes, &mut s.remote_hosts);
+                let (errors, total) = remote::apply(remotes, hosts, &registry, turn, now_epoch());
+                // The local fleet as it is now, which a fleet read may have
+                // replaced while the remotes were being read.
+                if let Some(f) = local_fleet.lock().unwrap().as_ref() {
+                    s.fleet = Some(remote::merge(f, &s.remotes));
+                }
+                if has_new_prs(s, &gh_read.lock().unwrap()) {
+                    let _ = gh_tx.send(());
+                }
+                item_read(errors, total)
+            },
+        );
+    }
+
     let handle = Handle {
         wakers,
         paused,
@@ -1029,6 +1129,20 @@ pub fn collect_once(cfg: &Config) -> Snapshot {
         Err(e) => Read::Failed(e),
     };
     note(&mut s, "fleet", r);
+    let registry = s
+        .fleet
+        .as_ref()
+        .map(|f| f.remote_secondmates.clone())
+        .unwrap_or_default();
+    if cfg.remote && !registry.is_empty() {
+        let turn = remote::read_all(&cfg.fm_home, &registry);
+        let (remotes, hosts) = (&mut s.remotes, &mut s.remote_hosts);
+        let (errors, total) = remote::apply(remotes, hosts, &registry, turn, now_epoch());
+        if let Some(f) = &s.fleet {
+            s.fleet = Some(remote::merge(f, &s.remotes));
+        }
+        note(&mut s, "remote", item_read(errors, total));
+    }
     let mut errors = Vec::new();
     let targets = s
         .fleet

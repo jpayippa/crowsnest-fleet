@@ -10,6 +10,7 @@ pub mod history;
 pub mod host;
 pub mod nm;
 pub mod quota;
+pub mod remote;
 pub mod runners;
 
 use crate::exec::ReadCommand;

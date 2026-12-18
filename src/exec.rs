@@ -36,6 +36,70 @@ pub enum ReadCommand {
     QuotaAxi { providers: Vec<String> },
     /// `systemctl [--user] show --property=... -- <unit>`: a runner's service.
     SystemctlShow { unit: String, user: bool },
+    /// `<fm_home>/bin/fm-on.sh <secondmate> fm-fleet-snapshot.sh --json`: the
+    /// fleet snapshot of a remote second mate's own home, run on its machine
+    /// through the watched home's documented remote route. `fm-on.sh` runs
+    /// only tracked `bin/fm-*.sh` commands, never forwards the agent, and
+    /// takes its route from the home's registry.
+    RemoteFleetSnapshot {
+        fm_home: PathBuf,
+        secondmate: String,
+    },
+    /// `ssh -o BatchMode=yes ... -- <alias> <fixed read>`: one read of a
+    /// remote machine's `/proc` load, memory and pressure files, its CPU
+    /// count, and `df -P -k` of `/` and `paths`. Nothing is forwarded.
+    RemoteHost { alias: String, paths: Vec<String> },
+}
+
+/// Seconds `ssh` may take to connect before a remote read gives up.
+pub const REMOTE_CONNECT_SECS: u64 = 5;
+
+/// The marker that starts each part of a [`ReadCommand::RemoteHost`] answer:
+/// `@@crowsnest <part>` on a line of its own.
+pub const REMOTE_PART: &str = "@@crowsnest";
+
+/// The fixed command a remote host read runs, for `/` and `paths` (each
+/// already checked with [`valid_remote_path`], so single quotes hold it).
+pub fn remote_host_script(paths: &[String]) -> String {
+    let mut df = String::from("df -P -k /");
+    for p in paths {
+        df.push_str(&format!(" '{p}'"));
+    }
+    [
+        ("load", "cat /proc/loadavg".to_string()),
+        ("cpus", "nproc".to_string()),
+        ("meminfo", "cat /proc/meminfo".to_string()),
+        ("psi-memory", "cat /proc/pressure/memory".to_string()),
+        ("psi-cpu", "cat /proc/pressure/cpu".to_string()),
+        ("df", df),
+    ]
+    .iter()
+    .map(|(part, cmd)| format!("echo {REMOTE_PART} {part}; {cmd} 2>/dev/null"))
+    .chain(std::iter::once(format!("echo {REMOTE_PART} end")))
+    .collect::<Vec<_>>()
+    .join("; ")
+}
+
+/// A second mate id or SSH alias, as `fm-on.sh` accepts one:
+/// `[A-Za-z0-9._-]+`, not starting with `-`.
+pub fn valid_route(s: &str) -> bool {
+    !s.is_empty()
+        && !s.starts_with('-')
+        && s.len() <= 128
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
+}
+
+/// An absolute remote path with no traversal, no empty components, and no
+/// character a shell treats specially, so it can be single-quoted into the
+/// fixed remote read.
+pub fn valid_remote_path(p: &str) -> bool {
+    p.starts_with('/')
+        && p.len() <= 512
+        && !p.contains("//")
+        && p.split('/').all(|c| c != "." && c != "..")
+        && p.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-+@".contains(c))
 }
 
 /// The unit properties [`ReadCommand::SystemctlShow`] asks for.
@@ -246,6 +310,72 @@ impl ReadCommand {
                     timeout: Duration::from_secs(5),
                 }
             }
+            ReadCommand::RemoteFleetSnapshot {
+                fm_home,
+                secondmate,
+            } => {
+                if !valid_route(secondmate) {
+                    return Err(ExecError::Refused(format!(
+                        "unexpected second mate id {secondmate}"
+                    )));
+                }
+                let script = fm_home.join("bin").join("fm-on.sh");
+                let mut env = quiet_env;
+                env.push(("FM_HOME".into(), fm_home.display().to_string()));
+                // fm-on.sh's own bounds, kept short so an unreachable
+                // machine fails fast instead of holding its turn.
+                env.push((
+                    "FM_SSH_CONNECT_TIMEOUT".into(),
+                    REMOTE_CONNECT_SECS.to_string(),
+                ));
+                env.push(("FM_SSH_ALIVE_INTERVAL".into(), "5".into()));
+                env.push(("FM_SSH_ALIVE_COUNT_MAX".into(), "3".into()));
+                Invocation {
+                    program: script.display().to_string(),
+                    args: vec![
+                        secondmate.clone(),
+                        "fm-fleet-snapshot.sh".into(),
+                        "--json".into(),
+                    ],
+                    cwd: Some(fm_home.clone()),
+                    env,
+                    timeout: Duration::from_secs(45),
+                }
+            }
+            ReadCommand::RemoteHost { alias, paths } => {
+                if !valid_route(alias) {
+                    return Err(ExecError::Refused(format!("unexpected SSH alias {alias}")));
+                }
+                if let Some(p) = paths.iter().find(|p| !valid_remote_path(p)) {
+                    return Err(ExecError::Refused(format!("unexpected remote path {p}")));
+                }
+                let mut args: Vec<String> = [
+                    "BatchMode=yes".to_string(),
+                    format!("ConnectTimeout={REMOTE_CONNECT_SECS}"),
+                    "ServerAliveInterval=5".into(),
+                    "ServerAliveCountMax=2".into(),
+                    "ForwardAgent=no".into(),
+                    "ForwardX11=no".into(),
+                    "ClearAllForwardings=yes".into(),
+                    "SendEnv=-*".into(),
+                ]
+                .into_iter()
+                .flat_map(|o| ["-o".to_string(), o])
+                .collect();
+                args.extend([
+                    "-T".into(),
+                    "--".into(),
+                    alias.clone(),
+                    remote_host_script(paths),
+                ]);
+                Invocation {
+                    program: "ssh".into(),
+                    args,
+                    cwd: None,
+                    env: quiet_env,
+                    timeout: Duration::from_secs(15),
+                }
+            }
         };
         Ok(inv)
     }
@@ -432,6 +562,53 @@ mod tests {
             inv.args.last().unwrap(),
             "actions.runner.acme-pantry.pantry-local-runner.service"
         );
+    }
+
+    #[test]
+    fn remote_reads_are_constrained() {
+        let fleet = |id: &str| ReadCommand::RemoteFleetSnapshot {
+            fm_home: "/fm".into(),
+            secondmate: id.into(),
+        };
+        let inv = fleet("office").invocation().unwrap();
+        assert_eq!(inv.program, "/fm/bin/fm-on.sh");
+        assert_eq!(inv.args, ["office", "fm-fleet-snapshot.sh", "--json"]);
+        assert!(inv.env.contains(&("FM_HOME".into(), "/fm".into())));
+        for bad in ["", "--stdin", "a b", "a;b", "../x"] {
+            assert!(
+                matches!(fleet(bad).invocation(), Err(ExecError::Refused(_))),
+                "{bad:?}"
+            );
+        }
+        let host = |alias: &str, path: &str| ReadCommand::RemoteHost {
+            alias: alias.into(),
+            paths: vec![path.into()],
+        };
+        let inv = host("fm-office", "/srv/homes/office").invocation().unwrap();
+        assert_eq!(inv.program, "ssh");
+        let n = inv.args.len();
+        assert_eq!(inv.args[n - 3..n - 1], ["--", "fm-office"]);
+        assert!(inv.args.contains(&"BatchMode=yes".to_string()));
+        assert!(inv.args.contains(&"ForwardAgent=no".to_string()));
+        let script = &inv.args[n - 1];
+        assert!(
+            script.contains("df -P -k / '/srv/homes/office'"),
+            "{script}"
+        );
+        assert!(script.contains("cat /proc/loadavg"), "{script}");
+        for (alias, path) in [
+            ("-oProxyCommand=x", "/srv"),
+            ("a b", "/srv"),
+            ("fm", "/srv/it's"),
+            ("fm", "/srv/$(id)"),
+            ("fm", "relative"),
+            ("fm", "/srv/../etc"),
+        ] {
+            assert!(
+                matches!(host(alias, path).invocation(), Err(ExecError::Refused(_))),
+                "{alias} {path}"
+            );
+        }
     }
 
     #[test]

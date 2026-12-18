@@ -1,0 +1,25 @@
+@@crowsnest load
+1.25 0.98 0.71 2/1043 482211
+@@crowsnest cpus
+8
+@@crowsnest meminfo
+MemTotal:       32768000 kB
+MemFree:         4096000 kB
+MemAvailable:   20480000 kB
+Buffers:          512000 kB
+Cached:         14000000 kB
+SwapCached:        10240 kB
+SwapTotal:       8388604 kB
+SwapFree:        8000000 kB
+@@crowsnest psi-memory
+some avg10=0.12 avg60=0.05 avg300=0.01 total=81234567
+full avg10=0.00 avg60=0.00 avg300=0.00 total=40123456
+@@crowsnest psi-cpu
+some avg10=3.50 avg60=2.10 avg300=1.80 total=912345678
+full avg10=0.00 avg60=0.00 avg300=0.00 total=0
+@@crowsnest df
+Filesystem     1024-blocks   Used Available Capacity Mounted on
+/dev/nvme0n1p2      100000  40000     60000      40% /
+/dev/nvme0n1p2      100000  40000     60000      40% /
+/dev/sda1           200000 150000     50000      75% /srv
+@@crowsnest end

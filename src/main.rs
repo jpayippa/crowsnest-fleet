@@ -69,6 +69,11 @@ struct Args {
     #[arg(long, value_name = "SECS")]
     github_interval: Option<u64>,
 
+    /// Seconds between reads of each remote second mate's workers and its
+    /// machine's health [default: 60, or the config file's; at least 15].
+    #[arg(long, value_name = "SECS")]
+    remote_interval: Option<u64>,
+
     /// Directory to search for runner directories (repeatable;
     /// replaces the config file's [runners] roots; default: your home
     /// directory). Runners whose Runner.Listener is running are found
@@ -118,6 +123,11 @@ struct Args {
     /// Do not read agent usage windows through quota-axi.
     #[arg(long)]
     no_quota: bool,
+
+    /// Do not read remote second mates (their workers through fm-on.sh, and
+    /// their machines' health over ssh).
+    #[arg(long)]
+    no_remote: bool,
 
     /// Only show these quota-axi providers (repeatable, e.g. claude).
     #[arg(long = "quota-provider", value_name = "NAME")]
@@ -180,6 +190,7 @@ fn overrides(args: &Args) -> Overrides {
         (Setting::FleetSeconds, args.fleet_interval),
         (Setting::PipelineSeconds, args.pipeline_interval),
         (Setting::GithubSeconds, args.github_interval),
+        (Setting::RemoteSeconds, args.remote_interval),
         (Setting::Ascii, args.ascii.then_some(1)),
     ] {
         if let Some(v) = value {
@@ -204,6 +215,10 @@ fn pipeline_interval(s: &Settings) -> Duration {
 
 fn github_interval(s: &Settings) -> Duration {
     Duration::from_secs(s.github_seconds.max(30))
+}
+
+fn remote_interval(s: &Settings) -> Duration {
+    Duration::from_secs(s.remote_seconds.max(15))
 }
 
 /// A fleet read is overdue after three missed reads, and never sooner than
@@ -264,6 +279,8 @@ fn config(
         github: !args.no_github,
         quota: !args.no_quota,
         quota_providers: args.quota_providers.clone(),
+        remote: !args.no_remote,
+        remote_interval: remote_interval(settings),
     };
     Ok((cfg, runner_problems))
 }
@@ -399,6 +416,7 @@ fn settings_changed(
         fleet_interval(&effective),
         pipeline_interval(&effective),
         github_interval(&effective),
+        remote_interval(&effective),
     );
     let (runners, runner_problems) = config::discovery(
         &app.settings.runners,
@@ -480,6 +498,9 @@ mod tests {
             "--runner-idle-cpu-seconds=-1",
             "--github-interval",
             "10",
+            "--remote-interval",
+            "5",
+            "--no-remote",
         ])
         .unwrap();
         let o = overrides(&args);
@@ -494,6 +515,11 @@ mod tests {
         assert_eq!(o.get(Setting::GithubSeconds), Some(10));
         assert_eq!(github_interval(&s), Duration::from_secs(30), "clamped too");
         assert_eq!(read_overdue_secs(&s), DEFAULT_READ_OVERDUE_SECS);
+        assert_eq!(o.get(Setting::RemoteSeconds), Some(5));
+        assert_eq!(remote_interval(&s), Duration::from_secs(15), "clamped");
+        assert!(args.no_remote);
+        let defaults = Settings::default();
+        assert_eq!(remote_interval(&defaults), fleet_interval(&defaults));
     }
 
     #[test]

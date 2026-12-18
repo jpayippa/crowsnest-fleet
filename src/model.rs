@@ -97,6 +97,27 @@ pub struct Worker {
     /// The secondmate this row belongs to, for a secondmate's child.
     pub parent: Option<String>,
     pub endpoint_exists: Option<bool>,
+    /// The SSH alias of the machine this row runs on, for a remote second
+    /// mate and the workers read from its own home. `None` is this machine.
+    pub host: Option<String>,
+}
+
+impl Worker {
+    /// A worker read from a remote second mate's home: it runs on another
+    /// machine, so nothing about it (its worktree, its pipeline) is read here.
+    pub fn is_remote_child(&self) -> bool {
+        self.parent.is_some() && self.host.is_some()
+    }
+
+    /// The row's identity on screen. A remote second mate's workers come
+    /// from another home whose task ids may repeat this home's, so theirs
+    /// carry the second mate's id.
+    pub fn key(&self) -> String {
+        match &self.parent {
+            Some(p) if self.host.is_some() => format!("{p}/{}", self.id),
+            _ => self.id.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -114,6 +135,43 @@ pub struct Fleet {
     pub held: Vec<HeldCall>,
     /// The first queued backlog row that is not a captain call.
     pub next: Option<HeldCall>,
+    /// The remote second mates the home's registry (`data/secondmates.md`)
+    /// names, as the snapshot reports them.
+    pub remote_secondmates: Vec<RemoteSecondmate>,
+}
+
+/// A second mate whose home and workers live on another machine, reached
+/// over SSH through the alias its registry entry names.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct RemoteSecondmate {
+    pub id: String,
+    /// The SSH config alias of its machine.
+    pub host: String,
+    /// The firstmate code root on that machine.
+    pub root: String,
+    /// Its firstmate home on that machine.
+    pub home: String,
+}
+
+/// The last good fleet read from one remote second mate's own home.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct RemoteFleet {
+    pub id: String,
+    /// The SSH alias of its machine.
+    pub host: String,
+    /// Its last good reading; kept while later reads fail.
+    pub fleet: Option<Fleet>,
+    pub read: Freshness,
+}
+
+/// The last good health reading of one remote machine.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct RemoteHost {
+    /// The SSH alias, which labels its box.
+    pub alias: String,
+    /// Its last good reading; kept while later reads fail.
+    pub host: Option<Host>,
+    pub read: Freshness,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -835,6 +893,11 @@ pub struct Snapshot {
     pub fresh: BTreeMap<String, Freshness>,
     /// GitHub's rate-limit budgets as last seen.
     pub gh_budget: GhBudget,
+    /// What was read from each remote second mate's home; its workers are
+    /// merged into `fleet`.
+    pub remotes: Vec<RemoteFleet>,
+    /// The health of each machine a remote second mate runs on.
+    pub remote_hosts: Vec<RemoteHost>,
 }
 
 /// The limits that turn a quiet row into one that needs attention.
@@ -968,7 +1031,9 @@ pub fn stale_for(
     if w.source == "pane" && w.detail.contains("busy") {
         return None;
     }
-    if pipe.is_some_and(Pipeline::is_live) {
+    if pipe.is_some_and(Pipeline::is_live)
+        || (w.is_remote_child() && w.source == "run-step" && w.fm_state == "working")
+    {
         return None;
     }
     if let Some(until) = w.wait_until {
@@ -1034,6 +1099,21 @@ mod tests {
             derive_state(&w, Some(&live), 0, &th()),
             WorkerState::Working
         );
+    }
+
+    #[test]
+    fn remote_worker_with_running_step_is_not_stale() {
+        let mut w = worker("working");
+        w.parent = Some("office".into());
+        w.host = Some("office-box".into());
+        w.source = "run-step".into();
+        w.last_event.as_mut().unwrap().age_secs = Some(41 * 60);
+        assert_eq!(derive_state(&w, None, 0, &th()), WorkerState::Working);
+        w.source = "status-log".into();
+        assert_eq!(derive_state(&w, None, 0, &th()), WorkerState::Stale);
+        w.source = "run-step".into();
+        w.host = None;
+        assert_eq!(derive_state(&w, None, 0, &th()), WorkerState::Stale);
     }
 
     #[test]

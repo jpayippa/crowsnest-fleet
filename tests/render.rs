@@ -5,12 +5,12 @@
 use crowsnest::app::{Action, App, all_rows};
 use crowsnest::config::{Overrides, Panel, Setting, Settings};
 use crowsnest::model::{
-    Check, CheckState, Disk, Freshness, Host, Job, LastEvent, LogTail, PrChecks, QueueRead,
-    QuotaWindow, RepoHistory, RepoRunners, RunInfo, Runner, RunnerSearch, Service, Snapshot,
-    StaleKind, Thresholds, Worker, WorkerState,
+    Check, CheckState, Disk, Fleet, Freshness, Host, Job, LastEvent, LogTail, PrChecks, QueueRead,
+    QuotaWindow, RemoteFleet, RemoteHost, RepoHistory, RepoRunners, RunInfo, Runner, RunnerSearch,
+    Service, Snapshot, StaleKind, Thresholds, Worker, WorkerState,
 };
 use crowsnest::options::Category;
-use crowsnest::sources::{fleet, gh, history, nm, quota};
+use crowsnest::sources::{fleet, gh, history, nm, quota, remote};
 use crowsnest::timefmt::parse_iso;
 use crowsnest::ui::{self, View, theme::Theme};
 use ratatui::Terminal;
@@ -2672,4 +2672,170 @@ fn the_restart_count_drops_the_elapsed_time_of_a_busy_lane_whole_too() {
         .iter_mut()
         .for_each(|r| r.service.as_mut().map_or((), |sv| sv.restarts = Some(2)));
     assert!(lane(&draw_light(&s, &app_for(&s), 100, 34)).contains("8m/40m"));
+}
+
+/// The recorded fleet with a remote second mate, `office`, on the machine
+/// `fm-office`: two of its own workers read through its home, and that
+/// machine's health.
+fn with_remote() -> Snapshot {
+    let mut s = snapshot();
+    let now = s.now;
+    let mut local = s.fleet.take().unwrap();
+    local.workers.push(Worker {
+        id: "office".into(),
+        kind: "secondmate".into(),
+        project: "2nd mate".into(),
+        mode: "secondmate".into(),
+        fm_state: "unknown".into(),
+        detail: "remote endpoint liveness not collected by fleet snapshot".into(),
+        ..Default::default()
+    });
+    let mut gate = worker(
+        "app-reschedule-fix",
+        "app",
+        "parked",
+        "validating the reschedule fix",
+        20 * 60,
+        now,
+    );
+    gate.source = "run-step".into();
+    gate.pr_url = Some("https://github.com/acme/pantry/pull/122".into());
+    // The remote machine's paths mean nothing here.
+    gate.worktree = Some("/srv/worktrees/app-reschedule-fix".into());
+    let mut scout = worker(
+        "glpi-audit",
+        "glpi",
+        "working",
+        "reading the audit log schema",
+        4 * 60,
+        now,
+    );
+    scout.kind = "scout".into();
+    scout.mode = "scout".into();
+    scout.source = "pane".into();
+    scout.detail = "harness busy (claude-hook)".into();
+    let remote_fleet = Fleet {
+        workers: vec![gate, scout],
+        ..Default::default()
+    };
+    s.remotes = vec![RemoteFleet {
+        id: "office".into(),
+        host: "fm-office".into(),
+        fleet: Some(remote_fleet),
+        read: Freshness {
+            ok_at: Some(now - 20),
+            error: None,
+        },
+    }];
+    s.remote_hosts = vec![RemoteHost {
+        alias: "fm-office".into(),
+        host: Some(
+            remote::parse_host("fm-office", &fixture("remote-host.txt"))
+                .unwrap()
+                .0,
+        ),
+        read: Freshness {
+            ok_at: Some(now - 20),
+            error: None,
+        },
+    }];
+    s.fresh.insert(
+        "remote".into(),
+        Freshness {
+            ok_at: Some(now - 20),
+            error: None,
+        },
+    );
+    s.fleet = Some(remote::merge(&local, &s.remotes));
+    s
+}
+
+/// The same, after the remote machine stopped answering.
+fn with_remote_unreachable() -> Snapshot {
+    let mut s = with_remote();
+    let refused = "exit 255: ssh: connect to host fm-office port 22: Connection timed out";
+    s.remotes[0].read.error = Some(format!("fleet: {refused}"));
+    s.remote_hosts[0].read.error = Some(format!("host: {refused}"));
+    s.fresh.get_mut("remote").unwrap().error = Some("office: fleet: ...".into());
+    s
+}
+
+#[test]
+fn remote_second_mate_100() {
+    utc();
+    let s = with_remote();
+    insta::assert_snapshot!(draw(&s, &app_for(&s), 100, 40).backend());
+}
+
+#[test]
+fn remote_second_mate_180() {
+    utc();
+    let s = with_remote();
+    insta::assert_snapshot!(draw(&s, &app_for(&s), 180, 50).backend());
+}
+
+#[test]
+fn a_remote_second_mates_workers_sit_under_its_row() {
+    utc();
+    let s = with_remote();
+    let local = s.host.as_ref().unwrap().name.clone();
+    for (w, h) in [(100, 40), (180, 50)] {
+        let text = draw(&s, &app_for(&s), w, h).backend().to_string();
+        let at = |needle: &str| {
+            text.find(needle)
+                .unwrap_or_else(|| panic!("{needle} missing at {w}:\n{text}"))
+        };
+        // Grouped under the second mate, in their own urgency order.
+        assert!(at("office/app-resched") > at(" office "), "{w}:\n{text}");
+        assert!(at("office/glpi-audit") > at("office/app-resched"), "{w}");
+        // Its own home's state and its PR's checks, read here.
+        let gate = row_text(&draw(&s, &app_for(&s), w, h), "office/app-resched");
+        assert!(
+            gate.contains("GATE") && gate.contains("nm parked"),
+            "{gate}"
+        );
+        assert!(gate.contains("#122"), "{gate}");
+        // Both machines have a host box; usage stays one panel.
+        assert!(text.contains(&format!("HOST {local}")), "{w}:\n{text}");
+        assert!(text.contains("HOST fm-office"), "{w}:\n{text}");
+        assert!(text.contains("1.25"), "remote load at {w}:\n{text}");
+        assert!(text.contains("3.42"), "local load at {w}:\n{text}");
+        assert_eq!(text.matches("USAGE").count(), 1, "{w}:\n{text}");
+        assert!(text.contains("remote 20s"), "{w}:\n{text}");
+    }
+    // A remote pipeline is never read here, so a local task of the same name
+    // does not lend it one.
+    let rows = all_rows(&s, &th());
+    let gate = rows
+        .iter()
+        .find(|r| r.worker.key() == "office/app-reschedule-fix")
+        .unwrap();
+    assert!(gate.pipeline.is_none());
+    assert_eq!(gate.state, WorkerState::Gate);
+}
+
+#[test]
+fn an_unreachable_remote_keeps_its_last_rows_and_says_why() {
+    utc();
+    let s = with_remote_unreachable();
+    for (w, h) in [(100, 40), (180, 50)] {
+        let text = draw(&s, &app_for(&s), w, h).backend().to_string();
+        assert!(text.contains("remote !"), "{w}:\n{text}");
+        assert!(text.contains("! host: exit"), "{w}:\n{text}");
+        // The last good rows and readings stay up.
+        assert!(text.contains("office/glpi-audit"), "{w}:\n{text}");
+        assert!(text.contains("1.25"), "{w}:\n{text}");
+        // The local panels are untouched.
+        assert!(!text.contains("host !"), "{w}:\n{text}");
+        assert!(text.contains("3.42"), "{w}:\n{text}");
+    }
+}
+
+#[test]
+fn without_remotes_there_is_one_host_box() {
+    utc();
+    let s = snapshot();
+    let text = draw(&s, &app_for(&s), 180, 44).backend().to_string();
+    assert_eq!(text.matches("HOST").count(), 1, "{text}");
+    assert!(!text.contains("remote"), "{text}");
 }

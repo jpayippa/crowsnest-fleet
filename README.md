@@ -1,5 +1,9 @@
 # crowsnest
 
+> **This is a modified version of [crowsnest](https://github.com/friesentius/crowsnest) by Tyler Friesen**, kept in a private repository and licensed, like the original, under MIT OR Apache-2.0.
+> What was changed is listed in [NOTICE](NOTICE); the main change is that remote second mates' workers and machines are shown (see [Remote second mates](#remote-second-mates)).
+> The install instructions below are upstream's.
+
 A read-only terminal dashboard for a [firstmate](https://github.com/kunchenguid/firstmate) fleet.
 Run it in a pane beside firstmate to see, at a glance, every crewmate, its no-mistakes pipeline, its pull request's checks, your self-hosted CI runners, the host's health, and how much of each agent usage window is spent.
 It is written in Rust with [ratatui](https://ratatui.rs), and it is a single binary.
@@ -118,11 +122,12 @@ The ones you are most likely to want:
 | `--runner-pickup-minutes MIN` | 5 | How long a job may stay queued while its runner is idle before the runner is shown as NOT PICKING UP. |
 | `--runner-unit DIR=UNIT` | the running listener's unit, else the one `svc.sh install` recorded | The systemd unit that runs a runner directory, for the lane's restart count and the detail's service line (repeatable); wins over the config file's `[runners] units`. |
 | `--disk PATH` | `/` and your home | Filesystems shown in the host panel (repeatable). |
-| `--no-github`, `--no-quota` | | Skip the GitHub or quota-axi reads. |
+| `--remote-interval SECS` | 60 | Seconds between reads of each remote second mate's workers and its machine's health (at least 15). See [Remote second mates](#remote-second-mates). |
+| `--no-github`, `--no-quota`, `--no-remote` | | Skip the GitHub, quota-axi or remote second mate reads. |
 | `--ascii` | | ASCII borders and glyphs, for fonts without box drawing. |
 | `--once` | | Collect everything once, print it as JSON, and exit. |
 
-The stale, parked, wait and runner thresholds, the two intervals, `--ascii`, and the runner folders and units are also [settings](#settings).
+The stale, parked, wait and runner thresholds, the fleet, pipeline, GitHub and remote intervals, `--ascii`, and the runner folders and units are also [settings](#settings).
 A flag wins over the config file for the run it is given on, and the options menu shows that setting as locked.
 
 `NO_COLOR` is honoured.
@@ -187,6 +192,7 @@ runner_idle_cpu_seconds = 2.0
 fleet_seconds = 60
 pipeline_seconds = 15
 github_seconds = 60
+remote_seconds = 60
 
 [display]
 ascii = false
@@ -212,6 +218,7 @@ units = { "~/ci/actions-runner-app" = "actions-runner-app.service" }  # runner f
 | `refresh.fleet_seconds` | 60 | As `--fleet-interval`, 10 to 3600. |
 | `refresh.pipeline_seconds` | 15 | As `--pipeline-interval`, 5 to 3600. |
 | `refresh.github_seconds` | 60 | As `--github-interval`, 30 to 3600. |
+| `refresh.remote_seconds` | 60 | As `--remote-interval`, 15 to 3600. |
 | `display.ascii` | `false` | As `--ascii`. |
 | `runners.processes` | `true` | Find runners from the `Runner.Listener` processes that are running, and read each one's systemd unit from its cgroup. See [Finding runners](#finding-runners). |
 | `runners.roots` | `[]` | Folders whose subfolders are searched for runner folders. Empty: your home directory. `--runner-root` replaces it for a run. A path starts with `/` or `~/`; one inside the firstmate home is refused and reported. |
@@ -322,6 +329,43 @@ The limits: a runner whose listener is not running is found only by steps 1 and 
 
 When nothing is found, the RUNNERS panel says so and names what it looked at, for example `listeners: none running` and `~ for actions-runner*`, and points at the options menu.
 
+## Remote second mates
+
+A second mate can live on another machine: its registry entry in the home's `data/secondmates.md` names an SSH alias, a firstmate code root and a home there (`host: ...; root: ...; home: ...`).
+The watched home's own roster has one row for it; crowsnest also reads what it is running and how its machine is doing.
+
+```text
+│ ▸ ? CAPTAIN  office                           2nd mate                                 -                 7m   secondmate │
+│   ◆ GATE     office/app-reschedule-fix        app                      nm parked       #122 ◐ 3/4       20m   ship       │
+│              validating the reschedule fix                                                               changed 20m ago │
+│   ◐ WORKING  office/glpi-audit                glpi                     scout           -                 4m   scout      │
+╭ ³HOST deckhand ────────────────────────────────╮
+│ load 3.42 2.95 2.71  16 cpu                    │
+│ ...                                            │
+╰────────────────────────────────────────────────╯
+╭ HOST fm-office ───────────────────────── ↻ 20s ╮
+│ load 1.25 0.98 0.71  8 cpu                     │
+│ mem  ━━━━━━──────────  38% 19.5G avail         │
+│ swap ━───────────────   5% 7.6G free           │
+│ disk / 40%  /srv 75%                           │
+│ psi  mem 0.1%  cpu 3.5%                        │
+╰────────────────────────────────────────────────╯
+```
+
+- **Its workers** are read from its own home with `bin/fm-on.sh <id> fm-fleet-snapshot.sh --json`, the watched home's documented route to a remote second mate, and shown right under its row as `<id>/<task>`, most urgent first among them, with the same state, PR and age columns as local rows. What its summary listed as active children is replaced by them.
+  A remote worker's pipeline runs on its own machine, so crowsnest does not read its steps: the PIPELINE strip is empty and STEP shows what that home's firstmate reads of it (`nm working`, `nm parked`, `nm done`). Its PR's checks are read here like any other's.
+  A remote worker that home reads as working from its run step is not marked stale however old its last status line is, as a local worker with a live run is not. A remote parked gate stays a GATE row: how long it has been parked is not read here, so it never turns STALE for waiting too long.
+- **Its machine** gets its own host box, labelled with the SSH alias, from one `ssh -o BatchMode=yes <alias>` read of `/proc/loadavg`, `/proc/meminfo`, `/proc/pressure/{memory,cpu}`, `nproc` and `df -P -k` of `/` and the second mate's home and code root (a path with a space, quote or other shell character is left out of `df`, not the box). The local box is then titled with this machine's name. Second mates on one machine share its box. The box's title says how old its reading is.
+- **Usage** is shared between the machines, so the USAGE panel stays this machine's and is never read remotely.
+
+Everything comes from the registry: crowsnest names no host, address, path or project. It takes the registry as the fleet snapshot reports it (`secondmate_current.registry`), so a second mate added or removed shows up on the next fleet read; an entry whose id, alias or paths are not ones `fm-on.sh` would accept is left out.
+
+Each remote is read on its own thread with a timeout (`ssh` gives up connecting after 5 seconds; the fleet read after 45), so a machine that does not answer never slows the local panels or the other remotes.
+A remote that cannot be reached keeps its last good rows and reading. The footer then says `remote !`, and the reason is at the top of its host box (`! host: exit 255: ssh: connect to host ... timed out`, `! office: fleet: ...`), with the age of the last good reading in its title.
+`--remote-interval` (or `refresh.remote_seconds`) sets how often they are read, 60 s by default; `r` reads them at once, and `--no-remote` turns remote reading off.
+
+`ssh` runs with your own `~/.ssh/config` and keys, in batch mode (it never prompts), with agent, X11 and port forwarding off and no environment sent.
+
 ## Is it updating?
 
 A quiet fleet should look up to date, not frozen:
@@ -350,6 +394,8 @@ Crowsnest reads documented, stable interfaces only, and never firstmate's intern
 | Runner registration | `gh api --method GET repos/<owner>/<repo>/actions/runners` (needs admin read) | 5 min |
 | Host | load, memory, swap, disks, and Linux pressure stall information | 2 s |
 | Usage | `quota-axi --no-credential-refresh --json --full` | 5 min |
+| Remote second mates' workers | `bin/fm-on.sh <id> fm-fleet-snapshot.sh --json`, for each remote entry in the snapshot's registry | 60 s (`--remote-interval`), or at once on `r` |
+| Remote machines' health | `ssh -o BatchMode=yes <alias>` reading `/proc/loadavg`, `/proc/meminfo`, `/proc/pressure/{memory,cpu}`, `nproc` and `df -P -k` | with the remote workers |
 
 Each source runs on its own thread, with a timeout, and never overlaps itself.
 
@@ -357,13 +403,13 @@ GitHub is read through your `gh` login, whose 5000 requests an hour (REST and Gr
 Every `gh api` read asks for the response headers, so crowsnest knows how much of each budget is left. A list asked for again carries the ETag of its last answer; when nothing changed GitHub answers 304, which does not count against the budget, and the last answer is reused.
 When fewer requests are left than would last until the budget resets at the current pace (keeping half for other programs), GitHub reads slow down; under a tenth of the REST budget the footer says `gh 7% left 4m`, with the age of the GitHub data beside it, and while the wait between reads is longer than the cadence the settings give (the budget stretched it, up to the time to the reset) the RUNNERS panel says `GitHub reads slowed: next 14:48, data 12m old`.
 When GitHub refuses for rate limit, crowsnest stops asking until the reset time GitHub gives: the last data stays, the footer says `gh limit → 14:48`, and the RUNNERS panel says when reads resume and how old its queue is. A rate-limit refusal is not counted as a failure.
-A source that fails keeps its last good data and is marked with `!` in the footer (`host !`, `runners !`, `nm !`, `gh !`, `quota !`); the fleet snapshot's error is spelled out under the summary line, and the host and runner errors at the top of their panels.
+A source that fails keeps its last good data and is marked with `!` in the footer (`host !`, `runners !`, `nm !`, `gh !`, `quota !`, `remote !`); the fleet snapshot's error is spelled out under the summary line, and the host and runner errors at the top of their panels.
 The host fails outright only when load, memory and disks all failed; the runners fail outright when a root cannot be listed and no runner was found. An unreadable root, an unreadable or malformed `.runner` file, or a process table that cannot be scanned is otherwise a partial failure: the runners that were read stay.
 When its read fails outright, it is retried less often, doubling up to 5 minutes, until it recovers; a read where only some items failed, such as one unresolvable PR or one worktree, is still marked but keeps its normal cadence.
 The fleet snapshot is the expensive one (a few CPU-seconds per run), which is why it runs once a minute; everything else is close to free.
 Crowsnest itself, not counting the commands it runs, measured about 1% of one core and 7 MB of memory over two minutes against a six-worker fleet.
 
-`gh`, `no-mistakes` and `quota-axi` are optional.
+`gh`, `no-mistakes`, `quota-axi` and `ssh` are optional.
 When one is missing, its source is marked with `!` and the rest keeps working.
 
 ## Read-only by construction
@@ -371,6 +417,7 @@ When one is missing, its source is marked with `!` and the rest keeps working.
 - `src/exec.rs` is the only place crowsnest starts a program, and it can only start the read commands listed above, with fixed arguments.
 - GraphQL mutations and any REST method other than GET are refused before anything runs; the only header crowsnest sends is `If-None-Match` with an ETag GitHub gave it, checked against the ETag format first.
 - quota-axi always gets `--no-credential-refresh`, so a read can never renew a vendor login.
+- A remote second mate is read only through the watched home's `bin/fm-on.sh`, which runs only tracked `bin/fm-*.sh` commands on its machine, and only with `fm-fleet-snapshot.sh --json`; its machine only through `ssh` with one fixed command that reads `/proc` and runs `nproc` and `df`. The id, alias and paths are checked as `fm-on.sh` checks them before anything runs. Nothing is steered or written there by crowsnest; the remote fleet snapshot is firstmate's own read command, and like the local one it may refresh firstmate's own caches in that home.
 - quota-axi is asked with `--full`, which carries each window's projected run-out time and, as quota-axi documents, ignores `QUOTA_AXI_MAX_AGE`: every read (every 5 minutes) asks the vendor.
 - The fleet snapshot's optional summary cache is pointed at crowsnest's own cache directory (`$XDG_CACHE_HOME/crowsnest`), never at the firstmate home.
 - Crowsnest takes no firstmate locks, moves no inbox files, and never runs the `steer` or `watch` commands the snapshot lists.
@@ -378,7 +425,7 @@ When one is missing, its source is marked with `!` and the rest keeps working.
 - The only files crowsnest writes are its own `config.toml`, and only when you change a setting, and its cache directory: the finished runs it has read (`history/<owner>+<repo>.json`, which can be deleted at any time) and the fleet snapshot's summary cache; a config path inside the firstmate home is refused, and `--once` never writes it.
 - Runner folders and units in `config.toml` that lie inside the firstmate home are refused and reported, and a search by folder name never enters it, so crowsnest never reads there on a config file's say-so.
 
-There is no telemetry, and crowsnest makes no network calls of its own.
+There is no telemetry, and crowsnest makes no network calls of its own; the only connections it causes are the `gh` reads and, for remote second mates, the `ssh` connections described above.
 
 ## Development
 
