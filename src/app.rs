@@ -1104,7 +1104,7 @@ pub fn all_rows<'a>(snap: &'a Snapshot, th: &Thresholds) -> Vec<Row<'a>> {
             }
         })
         .collect();
-    rows.sort_by_key(|r| r.state);
+    rows.sort_by_key(|r| (Stand::of(r.state), r.state));
     let (mut remote, top): (Vec<Row>, Vec<Row>) =
         rows.into_iter().partition(|r| r.worker.is_remote_child());
     if remote.is_empty() {
@@ -1113,7 +1113,7 @@ pub fn all_rows<'a>(snap: &'a Snapshot, th: &Thresholds) -> Vec<Row<'a>> {
     let mut out = Vec::with_capacity(top.len() + remote.len());
     for r in top {
         let id = r.worker.id.clone();
-        let is_parent = r.worker.parent.is_none() && r.worker.kind == "secondmate";
+        let is_parent = is_second_mate(r.worker);
         out.push(r);
         if is_parent {
             let (mine, rest): (Vec<Row>, Vec<Row>) = remote
@@ -1125,17 +1125,63 @@ pub fn all_rows<'a>(snap: &'a Snapshot, th: &Thresholds) -> Vec<Row<'a>> {
     }
     // Workers whose second mate's row is gone still show, last.
     out.extend(remote);
-    // One section per machine, this one first, each in urgency order.
+    // One section per machine, this one first. A remote machine's second
+    // mates lead its section; then each section's rows go by where they
+    // stand, in urgency order within each.
     let machines = remote_machines(snap);
     out.sort_by_cached_key(|r| {
-        machine_of(snap, r.worker).map_or(0, |m| {
+        let machine = machine_of(snap, r.worker).map_or(0, |m| {
             1 + machines
                 .iter()
                 .position(|x| *x == m)
                 .unwrap_or(machines.len())
-        })
+        });
+        let leads = machine > 0 && is_second_mate(r.worker);
+        (machine, !leads, Stand::of(r.state))
     });
     out
+}
+
+/// A second mate's own row, not one of its workers.
+pub fn is_second_mate(w: &Worker) -> bool {
+    w.parent.is_none() && w.kind == "secondmate"
+}
+
+/// Where a row stands, which groups the roster within each machine's
+/// section, in the order shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Stand {
+    /// Asking the captain, blocked, failed or stale.
+    NeedsYou,
+    Working,
+    /// At a gate, paused, idle, or not known.
+    Waiting,
+    Done,
+}
+
+impl Stand {
+    pub fn of(state: WorkerState) -> Stand {
+        match state {
+            WorkerState::Captain
+            | WorkerState::Blocked
+            | WorkerState::Failed
+            | WorkerState::Stale => Stand::NeedsYou,
+            WorkerState::Working => Stand::Working,
+            WorkerState::Gate | WorkerState::Paused | WorkerState::Unknown | WorkerState::Idle => {
+                Stand::Waiting
+            }
+            WorkerState::Done => Stand::Done,
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Stand::NeedsYou => "NEEDS YOU",
+            Stand::Working => "WORKING",
+            Stand::Waiting => "WAITING",
+            Stand::Done => "DONE",
+        }
+    }
 }
 
 /// The machine a worker runs on: `None` for this one, else the SSH alias of
@@ -1441,9 +1487,9 @@ mod tests {
             [
                 "asks",
                 "b-work",
-                "a-done",
                 "idle",
                 "office",
+                "a-done",
                 "office/r-asks",
                 "office/b-work"
             ]
@@ -1527,7 +1573,7 @@ mod tests {
             .iter()
             .map(|r| r.worker.id.as_str())
             .collect();
-        assert_eq!(ids, ["asks", "b-work", "a-done", "idle"]);
+        assert_eq!(ids, ["asks", "b-work", "idle", "a-done"]);
     }
 
     #[test]
@@ -1613,7 +1659,8 @@ mod tests {
         app.apply(Action::Toggle, &s);
         assert!(!app.expanded.contains("b-work"));
         app.apply(Action::Bottom, &s);
-        assert_eq!(app.selected.as_deref(), Some("idle"));
+        // DONE rows sit last, below the WAITING idle one.
+        assert_eq!(app.selected.as_deref(), Some("a-done"));
         app.apply(Action::Filter, &s);
         assert_eq!(visible_rows(&s, &app).len(), 2);
         app.apply(Action::Filter, &s);

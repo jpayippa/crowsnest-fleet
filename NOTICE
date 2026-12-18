@@ -34,12 +34,28 @@ Changes from the original:
   one section per machine (this one first, then each remote second mate's
   machine under its SSH alias), each listing only that machine's work; the
   host boxes, one per machine, tile side by side and wrap onto more rows as
-  machines are added; usage is a one- or two-row strip along the bottom
-  edge instead of a box, grouped by provider, its bars keeping upstream
-  0.2.0's even-pace target tick; the runner panel is hidden by
-  default (`panels.hidden` now defaults to `["runners"]`, and a hidden
-  default is not listed in the footer); gauges fill to the half cell, and
+  machines are added, with upstream's usage panel kept beside them; the runner
+  panel is hidden by default (`panels.hidden` now defaults to
+  `["runners"]`, and a hidden default is not listed in the footer); the
+  host gauges fill to the half cell (the usage bars keep whole cells), and
   the host boxes draw sparklines of recent load and, with room, memory.
   Changed src/ui/mod.rs, src/ui/theme.rs, src/app.rs (machine sections and
   the readings kept for the sparklines), src/config.rs, src/options.rs, the
   render tests and their snapshots, and the README.
+- A tidier Workers board. Within each machine's section the rows are
+  grouped under NEEDS YOU, WORKING, WAITING and DONE headings, a remote
+  machine's second mate leading its section; a row goes by its task's
+  title where firstmate has one, and the task name takes the width the
+  KIND column (removed) and a narrower project column leave; the PIPELINE
+  and STEP columns are one PIPELINE column, shown only while a row has a
+  no-mistakes run (no `not run` or empty strip), which gives up its strip
+  before the task name is cut short; the second line is a short summary, left out
+  when it adds nothing, without a status line's `key=value` fields, and
+  `changed Xs ago` shows only while a change is fresh; a done row is one
+  dim line; a second mate's row counts its workers and its waiting
+  decisions instead of listing decision keys or a worker's PR, keeping
+  its pane and summary health, and says why when it is stale, blocked or
+  failed; and a worker of a second mate on this machine keeps the second
+  mate's id before its name.
+  Changed src/ui/mod.rs, src/app.rs, the render tests and their
+  snapshots, and the README.

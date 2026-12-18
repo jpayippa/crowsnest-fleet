@@ -638,13 +638,14 @@ fn a_changed_row_is_highlighted_then_settles_and_the_header_says_so() {
     utc();
     let before = snapshot();
     let mut app = app_for(&before);
-    // Nothing has changed since crowsnest started watching: every row says when
-    // its last status line was, and the header says the fleet is quiet but read.
+    // Nothing has changed since crowsnest started watching: each row's AGE
+    // says when its last status line was, no row repeats it, and the header
+    // says the fleet is quiet but read.
     let term = draw(&before, &app, 180, 40);
-    let line = row_text(&term, "pantry-tour-followups");
-    assert!(line.contains("pantry-tour-followups"));
+    let line = row_text(&term, "Pantry: guided-tour");
+    assert!(line.contains("41m"), "{line}");
     let text = term.backend().to_string();
-    assert!(text.contains("changed 35m ago"), "{text}");
+    assert!(!text.contains("changed 35m ago"), "{text}");
     assert!(
         text.contains("read 40s ago \u{b7} changed 47s ago"),
         "{text}"
@@ -1294,9 +1295,7 @@ fn options_menu_clears_the_side_panels_at_140() {
 
 #[test]
 fn options_menu_clears_the_side_panels_at_180() {
-    // Two rows more than upstream's 50, which the usage strip takes, so the
-    // menu sits over the same roster rows.
-    insta::assert_snapshot!(options_menu_at(180, 52));
+    insta::assert_snapshot!(options_menu_at(180, 50));
 }
 
 #[test]
@@ -1335,7 +1334,7 @@ fn a_hidden_provider_leaves_the_usage_panel() {
     let term = draw(&s, &app, 100, 34);
     let text = term.backend().to_string();
     assert!(!text.contains("copilot"), "{text}");
-    assert!(text.contains("+3 hidden"), "{text}");
+    assert!(row_text(&term, "USAGE").contains("3 hidden"));
     assert!(
         row_text(&term, "session").contains("41%"),
         "one provider left: no name"
@@ -1744,7 +1743,7 @@ fn a_reported_done_with_a_running_pipeline_shows_the_step_not_done() {
         .unwrap();
     assert_eq!(row.state, WorkerState::Working);
     let text = draw(&s, &app_for(&s), 180, 44).backend().to_string();
-    let line = row_text(&draw(&s, &app_for(&s), 180, 44), "pantry-tour-followups");
+    let line = row_text(&draw(&s, &app_for(&s), 180, 44), "Pantry: guided-tour");
     assert!(line.contains("ci"), "{line}");
     assert!(!line.contains("DONE"), "{line}");
     assert!(!text.contains("1 done"), "{text}");
@@ -1809,8 +1808,7 @@ fn a_failed_runner_read_is_shown_in_the_panel_and_the_footer() {
 fn a_long_runner_root_keeps_the_reason_and_the_end_of_the_path() {
     utc();
     let s = runner_read_failed_long_path();
-    // The runner panel is the first of two tiles under the roster.
-    let text = draw(&s, &app_for(&s), 66, 34).backend().to_string();
+    let text = draw(&s, &app_for(&s), 100, 34).backend().to_string();
     assert!(text.contains("Permission denied"), "{text}");
     assert!(text.contains("\u{2026}/actions-runners-locked"), "{text}");
 }
@@ -2078,14 +2076,21 @@ fn a_window_spent_faster_than_its_clock_says_when_it_runs_out() {
     utc();
     let s = ahead_week();
     let wide = draw_light(&s, &app_for(&s), 180, 50);
-    // The usage strip groups claude's windows after its name.
-    let claude = lines_with(&wide, "claude ");
-    let strip = claude.iter().find(|l| l.contains(" week ")).unwrap();
-    assert!(strip.contains(" 86%\u{25b2} out Fri 12:18"), "{wide}");
-    // Windows on or under pace keep their reset time.
-    assert!(strip.contains(" 41% \u{21bb}15:20"), "{wide}");
+    let week = lines_with(&wide, "claude week");
+    assert!(
+        week[0].contains("\u{2500}  86%\u{25b2}  out Fri 12:18"),
+        "{wide}"
+    );
+    // Windows on or under pace keep their reset time, in the same column.
+    assert!(
+        lines_with(&wide, "claude session")[0].contains(" 41%   \u{21bb} 15:20"),
+        "{wide}"
+    );
     let narrow = draw_light(&s, &app_for(&s), 100, 34);
-    assert!(narrow.contains("86%\u{25b2}"), "{narrow}");
+    assert!(
+        lines_with(&narrow, "claude week")[0].contains("86%\u{25b2}"),
+        "{narrow}"
+    );
     insta::assert_snapshot!(draw(&s, &app_for(&s), 180, 50).backend());
 }
 
@@ -2093,42 +2098,59 @@ fn a_window_spent_faster_than_its_clock_says_when_it_runs_out() {
 fn usage_bars_tick_where_an_even_pace_would_be() {
     utc();
     let s = snapshot();
+    let full = "\u{2501}";
+    let empty = "\u{2500}";
     let tick = "\u{2502}";
-    // The usage strip at 100 columns: the session is 87% through its time
-    // with 41% used, so its tick is in the last of its 5 cells.
+    // The side panels' width: 6 cells. The session is 87% through its
+    // time with 41% used, the week 79% through.
     let narrow = draw_light(&s, &app_for(&s), 100, 34);
-    let strip = lines_with(&narrow, "claude session")[0];
+    let session = format!("{}{}{tick}  41%", full.repeat(2), empty.repeat(3));
     assert!(
-        strip.contains(&format!(
-            "session \u{2501}\u{2501}\u{2500}\u{2500}{tick} 41%"
-        )),
+        lines_with(&narrow, "claude session")[0].contains(&session),
         "{narrow}"
     );
+    // With the roster hidden the panel has room for 12 cells, and the labels
+    // and reset times keep theirs.
+    let roomy = with_settings(&s, hide(&[Panel::Roster], &[]), Overrides::default(), None);
+    let term = draw(&s, &roomy, 180, 44);
+    let wide = term.backend().to_string();
+    let session = format!(
+        "claude session           {}{}{tick}{empty}  41%  \u{21bb} 15:20",
+        full.repeat(5),
+        empty.repeat(5)
+    );
+    assert!(
+        lines_with(&wide, "claude session")[0].contains(&session),
+        "{wide}"
+    );
     // Copilot gives no time for its windows: no tick.
-    let copilot = lines_with(&narrow, "copilot")[0];
-    assert!(!copilot.contains(tick), "{narrow}");
+    assert!(
+        lines_with(&wide, "copilot chat")[0].contains(&format!("{}   0%", empty.repeat(12))),
+        "{wide}"
+    );
     // The tick has a colour of its own, one per claude window.
-    let term = draw(&s, &app_for(&s), 180, 44);
     let buf = term.backend().buffer();
-    let ticks = |buf: &ratatui::buffer::Buffer| {
-        (0..buf.area.height)
-            .flat_map(|y| (0..buf.area.width).map(move |x| &buf[(x, y)]))
-            .filter(|c| {
-                c.symbol() == tick && c.fg == Color::Cyan && c.modifier.contains(Modifier::BOLD)
-            })
-            .count()
-    };
-    assert_eq!(ticks(buf), 3, "{}", term.backend());
-    // Turned off, the bars have none.
-    let mut off = hide(&[], &[]);
+    let ticks = (0..buf.area.height)
+        .flat_map(|y| (0..buf.area.width).map(move |x| &buf[(x, y)]))
+        .filter(|c| {
+            c.symbol() == tick && c.fg == Color::Cyan && c.modifier.contains(Modifier::BOLD)
+        })
+        .count();
+    assert_eq!(ticks, 3, "{wide}");
+    // Turned off, the bars are as before.
+    let mut off = hide(&[Panel::Roster], &[]);
     off.usage_target = false;
-    let term = draw(
+    let plain = draw_light(
         &s,
         &with_settings(&s, off, Overrides::default(), None),
         180,
         44,
     );
-    assert_eq!(ticks(term.backend().buffer()), 0, "{}", term.backend());
+    let session = format!("{}{}  41%", full.repeat(5), empty.repeat(7));
+    assert!(
+        lines_with(&plain, "claude session")[0].contains(&session),
+        "{plain}"
+    );
 }
 
 #[test]
@@ -2154,11 +2176,17 @@ fn a_run_out_projected_from_little_use_is_shown_to_the_hour() {
     // 4% of the week used: whole percents make the minutes meaningless.
     let s = ahead_week_with(96, "2026-11-20T11:49:00.000Z");
     let wide = draw_light(&s, &app_for(&s), 180, 50);
-    assert!(wide.contains(" 4%\u{25b2} out ~Fri 12:00"), "{wide}");
+    assert!(
+        lines_with(&wide, "claude week")[0].contains("\u{2500}   4%\u{25b2}  out ~Fri 12:00"),
+        "{wide}"
+    );
     // 20% used is no longer coarse.
     let s = ahead_week_with(80, "2026-11-20T11:49:00.000Z");
     let wide = draw_light(&s, &app_for(&s), 180, 50);
-    assert!(wide.contains("20%\u{25b2} out Fri 11:49"), "{wide}");
+    assert!(
+        lines_with(&wide, "claude week")[0].contains("out Fri 11:49"),
+        "{wide}"
+    );
 }
 
 /// The runners fleet while GitHub refuses for rate limit: the limit was
@@ -2732,8 +2760,7 @@ fn the_restart_count_drops_the_elapsed_time_of_a_busy_lane_whole_too() {
             })
             .unwrap_or_else(|| panic!("no busy pantry lane in\n{text}"))
     };
-    // The runner panel is the first of two tiles under the roster.
-    let text = draw_light(&s, &app_for(&s), 66, 34);
+    let text = draw_light(&s, &app_for(&s), 100, 34);
     let l = lane(&text);
     assert!(l.contains("\u{21ba}4169"), "{l}");
     // The verdict and the count are whole; the time that did not fit is gone.
@@ -2743,7 +2770,7 @@ fn the_restart_count_drops_the_elapsed_time_of_a_busy_lane_whole_too() {
     s.runners
         .iter_mut()
         .for_each(|r| r.service.as_mut().map_or((), |sv| sv.restarts = Some(2)));
-    assert!(lane(&draw_light(&s, &app_for(&s), 66, 34)).contains("8m/40m"));
+    assert!(lane(&draw_light(&s, &app_for(&s), 100, 34)).contains("8m/40m"));
 }
 
 /// The recorded fleet with a remote second mate, `office`, on the machine
@@ -2857,11 +2884,11 @@ fn a_remote_second_mates_workers_sit_under_its_row() {
             text.find(needle)
                 .unwrap_or_else(|| panic!("{needle} missing at {w}:\n{text}"))
         };
-        // Grouped under the second mate, in their own urgency order.
-        assert!(at("office/app-resched") > at(" office "), "{w}:\n{text}");
-        assert!(at("office/glpi-audit") > at("office/app-resched"), "{w}");
+        // Under the second mate, working before waiting.
+        assert!(at("glpi-audit") > at(" office "), "{w}:\n{text}");
+        assert!(at("app-reschedule-fix") > at("glpi-audit"), "{w}");
         // Its own home's state and its PR's checks, read here.
-        let gate = row_text(&draw(&s, &default_app_for(&s), w, h), "office/app-resched");
+        let gate = row_text(&draw(&s, &default_app_for(&s), w, h), "app-reschedule-fix");
         assert!(
             gate.contains("GATE") && gate.contains("nm parked"),
             "{gate}"
@@ -2895,7 +2922,7 @@ fn an_unreachable_remote_keeps_its_last_rows_and_says_why() {
         assert!(text.contains("remote !"), "{w}:\n{text}");
         assert!(text.contains("! host: exit"), "{w}:\n{text}");
         // The last good rows and readings stay up.
-        assert!(text.contains("office/glpi-audit"), "{w}:\n{text}");
+        assert!(text.contains("glpi-audit"), "{w}:\n{text}");
         assert!(text.contains("1.25"), "{w}:\n{text}");
         // The local panels are untouched.
         assert!(!text.contains("host !"), "{w}:\n{text}");
@@ -3068,10 +3095,10 @@ fn the_roster_has_a_section_per_machine_in_the_host_boxes_order() {
             at("\u{25a3} build-lab-01") < at("\u{25a3} fm-garage"),
             "{w}"
         );
-        assert!(at("fleet-tui-dash") < at("\u{25a3} fm-office"), "{w}");
-        assert!(at("office/glpi") > at("\u{25a3} fm-office"), "{w}");
-        assert!(at("office/glpi") < at("\u{25a3} build-lab-01"), "{w}");
-        assert!(at("lab/lab-flaky") > at("\u{25a3} build-lab-01"), "{w}");
+        assert!(at("TUI dashboard") < at("\u{25a3} fm-office"), "{w}");
+        assert!(at("glpi-audit") > at("\u{25a3} fm-office"), "{w}");
+        assert!(at("glpi-audit") < at("\u{25a3} build-lab-01"), "{w}");
+        assert!(at("lab-flaky") > at("\u{25a3} build-lab-01"), "{w}");
         // The second mate's own row leads its machine's section.
         assert!(at(" garage ") > at("\u{25a3} fm-garage"), "{w}:\n{text}");
         // One box per machine, named in full; no runner box by default.
@@ -3084,9 +3111,9 @@ fn the_roster_has_a_section_per_machine_in_the_host_boxes_order() {
             assert!(text.contains(name), "{name} at {w}:\n{text}");
         }
         assert!(!text.contains("RUNNERS"), "{w}:\n{text}");
-        // Usage is one strip, not a box.
+        // Usage is one panel, a box, however many machines there are.
         assert_eq!(text.matches("USAGE").count(), 1, "{w}:\n{text}");
-        assert!(!text.contains("USAGE \u{2500}"), "{w}:\n{text}");
+        assert!(text.contains("USAGE \u{2500}"), "{w}:\n{text}");
     }
 }
 
@@ -3149,8 +3176,9 @@ fn host_boxes_wrap_into_rows_as_machines_are_added() {
     // At 80 columns two machines sit side by side, four make two rows of two.
     assert_eq!(rows_of(1, 80), (2, 1));
     assert_eq!(rows_of(3, 80), (4, 2));
-    // At 120 all four fit on one row.
-    assert_eq!(rows_of(3, 120), (4, 1));
+    // At 120 the usage panel beside them takes a tile's share of the width,
+    // so four still make two rows of two.
+    assert_eq!(rows_of(3, 120), (4, 2));
     // In the wide layout's right-hand column, two to a row.
     assert_eq!(rows_of(3, 180), (4, 2));
 }
@@ -3326,7 +3354,7 @@ fn a_worker_row_counts_running_of_all_its_subagents() {
     // No count for a worker whose harness has no reader, nor for one with
     // no subagents.
     assert!(!row_text(&term, "no-mistakes fix round").contains('\u{21b3}'));
-    assert!(!row_text(&term, "needs you (layout-pick)").contains('\u{21b3}'));
+    assert!(!row_text(&term, "needs you: promoted").contains('\u{21b3}'));
     // Only running subagents get a row, the nested one indented further.
     let text = term.backend().to_string();
     let survey = row_text(&term, "Survey the pantry schema");
@@ -3503,6 +3531,29 @@ fn a_selected_project_filters_the_backlog() {
     assert_eq!(counts, ["1", "1", "3", "1"], "{row}");
 }
 
+/// Without remote machines the board still names each stand once, in
+/// the README's order: NEEDS YOU, WORKING, WAITING, DONE.
+#[test]
+fn a_local_only_board_names_each_stand_once_in_order() {
+    utc();
+    let s = stalled();
+    assert!(crowsnest::app::remote_machines(&s).is_empty());
+    let text = draw_light(&s, &app_for(&s), 100, 60);
+    let order = ["NEEDS YOU", "WORKING", "WAITING", "DONE"];
+    let seen: Vec<usize> = text
+        .lines()
+        .filter_map(|l| {
+            let t = l.trim_matches(|c| matches!(c, '"' | '\u{2502}' | ' '));
+            order.iter().position(|h| {
+                t.strip_prefix(h)
+                    .is_some_and(|n| n.trim().parse::<usize>().is_ok())
+            })
+        })
+        .collect();
+    assert!(seen.len() >= 3, "{text}");
+    assert!(seen.windows(2).all(|p| p[0] < p[1]), "{seen:?}\n{text}");
+}
+
 /// The README's picture of the Workers screen.
 #[test]
 fn readme_workers_100() {
@@ -3510,4 +3561,320 @@ fn readme_workers_100() {
     let mut s = stalled();
     add_subagents(&mut s);
     insta::assert_snapshot!(draw(&s, &app_for(&s), 100, 44).backend());
+}
+
+/// The remote fleet as the live board showed it: a second mate whose own
+/// status names a worker's PR and whose open decisions wait for the
+/// captain, and done rows with PRs on both machines.
+fn board() -> Snapshot {
+    let mut s = with_remote();
+    let now = s.now;
+    let glpi_pr = "https://github.com/acme/glpi/pull/37";
+    let fleet = s.fleet.as_mut().unwrap();
+    let office = fleet
+        .workers
+        .iter_mut()
+        .find(|w| w.id == "office" && w.parent.is_none())
+        .unwrap();
+    office.pr_url = Some(glpi_pr.into());
+    office.open_decisions = vec![
+        "captain-hold-checkpoint-milestone-docs-reconcile-1".into(),
+        "captain-hold-checkpoint-verify-env-secret-matches-live-1".into(),
+    ];
+    let mut glpi = worker(
+        "glpi-vite-bump",
+        "glpi",
+        "done",
+        &format!(
+            "PR {glpi_pr} retargeted to dev, checks green pr={glpi_pr} mode=no-mistakes yolo=off"
+        ),
+        60,
+        now,
+    );
+    glpi.title = Some("Bump Vite in pocket-glpi".into());
+    glpi.parent = Some("office".into());
+    glpi.host = Some("fm-office".into());
+    glpi.pr_url = Some(glpi_pr.into());
+    let mut landed = worker(
+        "crowsnest-upstream-pr",
+        "crowsnest",
+        "done",
+        "PR https://github.com/acme/crowsnest/pull/22",
+        95 * 60,
+        now,
+    );
+    landed.pr_url = Some("https://github.com/acme/crowsnest/pull/22".into());
+    fleet.workers.extend([glpi, landed]);
+    s
+}
+
+/// Each line of the roster with `needle`, by its index in `text`.
+fn line_of(text: &str, needle: &str) -> usize {
+    text.lines()
+        .position(|l| l.contains(needle))
+        .unwrap_or_else(|| panic!("no line has {needle:?}:\n{text}"))
+}
+
+#[test]
+fn board_80() {
+    utc();
+    let s = board();
+    insta::assert_snapshot!(draw(&s, &default_app_for(&s), 80, 45).backend());
+}
+
+#[test]
+fn board_100() {
+    utc();
+    let s = board();
+    insta::assert_snapshot!(draw(&s, &default_app_for(&s), 100, 40).backend());
+}
+
+#[test]
+fn board_180() {
+    utc();
+    let s = board();
+    insta::assert_snapshot!(draw(&s, &default_app_for(&s), 180, 50).backend());
+}
+
+#[test]
+fn each_machine_groups_its_rows_by_where_they_stand() {
+    utc();
+    let s = board();
+    for (w, h) in [(80, 60), (100, 60), (180, 60)] {
+        let text = draw_light(&s, &default_app_for(&s), w, h);
+        let at = |needle: &str| line_of(&text, needle);
+        // This machine: needs you, working, waiting, then done.
+        assert!(at("NEEDS YOU 1") < at("WORKING 3"), "{w}:\n{text}");
+        assert!(at("WORKING 3") < at("WAITING 2"), "{w}:\n{text}");
+        assert!(at("WAITING 2") < at("DONE 1"), "{w}:\n{text}");
+        assert!(at("DONE 1") < at("\u{25a3} fm-office"), "{w}:\n{text}");
+        // The remote machine: its second mate first, then its groups.
+        assert!(at(" office ") < at("glpi-audit"), "{w}:\n{text}");
+        assert!(at("glpi-audit") < at("app-reschedule-fix"), "{w}:\n{text}");
+        assert!(at("app-reschedule-fix") < at("Bump Vite"), "{w}:\n{text}");
+        // A done row is one line: the next is another row or the end.
+        for done in ["crowsnest-upstream-pr", "Bump Vite"] {
+            let next = text.lines().nth(at(done) + 1).unwrap();
+            assert!(
+                !next.starts_with(&format!("\u{2502}{}", " ".repeat(14)))
+                    || next.trim_matches(['\u{2502}', ' ']).is_empty(),
+                "{done} at {w} has a second line: {next}\n{text}"
+            );
+        }
+        // Its fields are left off: the PR column has the PR.
+        assert!(!text.contains("mode=no-mistakes"), "{w}:\n{text}");
+    }
+}
+
+#[test]
+fn a_done_row_is_dim() {
+    utc();
+    let s = board();
+    let term = draw(&s, &default_app_for(&s), 180, 50);
+    let y = line_of(&term.backend().to_string(), "crowsnest-upstream-pr") as u16;
+    let buf = term.backend().buffer();
+    let name_x = (0..buf.area.width)
+        .find(|&x| buf[(x, y)].symbol() == "c" && buf[(x + 1, y)].symbol() == "r")
+        .unwrap();
+    assert!(
+        buf[(name_x, y)].modifier.contains(Modifier::DIM),
+        "{}",
+        term.backend()
+    );
+}
+
+#[test]
+fn a_second_mate_shows_its_workers_and_decisions_not_a_childs_pr() {
+    utc();
+    let s = board();
+    for (w, h) in [(80, 60), (180, 60)] {
+        let text = draw_light(&s, &default_app_for(&s), w, h);
+        let row = at_line(&text, " office ");
+        assert!(!row.contains("#37"), "{w}: {row}");
+        let next = text.lines().nth(line_of(&text, " office ") + 1).unwrap();
+        assert!(
+            next.contains("3 workers: 1 working, 1 waiting, 1 done \u{b7} 2 decisions waiting"),
+            "{w}: {next}"
+        );
+        assert!(!text.contains("captain-hold"), "{w}:\n{text}");
+        // The worker the PR is its own still shows it.
+        assert!(at_line(&text, "Bump Vite").contains("#37"), "{w}:\n{text}");
+    }
+}
+
+#[test]
+fn a_second_mate_keeps_its_health_and_says_why_when_broken() {
+    utc();
+    let mut s = board();
+    let text = draw_light(&s, &default_app_for(&s), 80, 60);
+    let next = |text: &str, name: &str| {
+        text.lines()
+            .nth(line_of(text, name) + 1)
+            .unwrap()
+            .to_string()
+    };
+    // A dead pane and an old summary are not hidden behind the count.
+    assert!(
+        next(&text, " millwork ").contains("no workers - pane gone"),
+        "{text}"
+    );
+    assert!(
+        next(&text, " timesheet ").contains("no workers - pane gone, summary 8d old"),
+        "{text}"
+    );
+    // Blocked, it says why instead of counting.
+    let mill = s
+        .fleet
+        .as_mut()
+        .unwrap()
+        .workers
+        .iter_mut()
+        .find(|w| w.id == "millwork")
+        .unwrap();
+    mill.fm_state = "blocked".into();
+    mill.detail = "waiting on the deploy key - pane gone".into();
+    let text = draw_light(&s, &default_app_for(&s), 80, 60);
+    let line = next(&text, " millwork ");
+    assert!(
+        line.contains("waiting on the deploy key - pane gone"),
+        "{text}"
+    );
+    assert!(!line.contains("no workers"), "{text}");
+}
+
+#[test]
+fn a_local_second_mates_worker_carries_its_id() {
+    utc();
+    let mut s = board();
+    let now = s.now;
+    let fleet = s.fleet.as_mut().unwrap();
+    for (parent, host) in [("millwork", None), ("office", Some("fm-office"))] {
+        let mut w = worker("fix-login", "shop", "working", "on it", 30, now);
+        w.title = Some("Fix login".into());
+        w.parent = Some(parent.into());
+        w.host = host.map(Into::into);
+        fleet.workers.push(w);
+    }
+    let text = draw_light(&s, &default_app_for(&s), 180, 60);
+    assert!(text.contains("millwork/Fix login"), "{text}");
+    // A remote one is named by its machine's section.
+    assert!(!text.contains("office/Fix login"), "{text}");
+    assert_eq!(text.matches("Fix login").count(), 2, "{text}");
+}
+
+/// A local second mate's worker has no status log; what it is doing comes
+/// only from the second mate's summary, so its row still says it.
+#[test]
+fn a_local_second_mates_worker_says_what_it_is_doing() {
+    utc();
+    let mut s = board();
+    s.fleet.as_mut().unwrap().workers.push(Worker {
+        id: "fix-login".into(),
+        kind: "ship".into(),
+        project: "shop".into(),
+        title: Some("Fix login".into()),
+        fm_state: "working".into(),
+        source: "status-log".into(),
+        detail: "rewriting the session check".into(),
+        parent: Some("millwork".into()),
+        ..Default::default()
+    });
+    let text = draw_light(&s, &default_app_for(&s), 180, 60);
+    let next = text
+        .lines()
+        .nth(line_of(&text, "millwork/Fix login") + 1)
+        .unwrap();
+    assert!(next.contains("rewriting the session check"), "{text}");
+}
+
+fn at_line<'a>(text: &'a str, needle: &str) -> &'a str {
+    text.lines().nth(line_of(text, needle)).unwrap()
+}
+
+#[test]
+fn a_row_goes_by_its_title() {
+    utc();
+    let s = board();
+    let text = draw_light(&s, &default_app_for(&s), 180, 50);
+    assert!(
+        text.contains("TUI dashboard: live status of crewmates"),
+        "{text}"
+    );
+    assert!(!text.contains("CAPTAIN  fleet-tui-dashboard"), "{text}");
+}
+
+#[test]
+fn the_pipeline_column_shows_only_while_a_run_exists() {
+    utc();
+    let mut s = board();
+    let text = draw_light(&s, &default_app_for(&s), 180, 50);
+    assert!(at_line(&text, "STATE").contains("PIPELINE"), "{text}");
+    // A row with no run has no strip, and says nothing of one.
+    assert!(!text.contains("not run"), "{text}");
+    assert!(
+        !at_line(&text, "Bookshop phase 1b").contains("\u{b7}\u{b7}\u{b7}"),
+        "{text}"
+    );
+    // With only remote runs, which have no strip, a narrow board keeps
+    // their step.
+    s.pipelines.clear();
+    let narrow = draw_light(&s, &default_app_for(&s), 80, 60);
+    assert!(at_line(&narrow, "STATE").contains("PIPELINE"), "{narrow}");
+    assert!(
+        at_line(&narrow, "app-reschedule-fix").contains("nm parked"),
+        "{narrow}"
+    );
+    for w in &mut s.fleet.as_mut().unwrap().workers {
+        w.source = "status-log".into();
+    }
+    let text = draw_light(&s, &default_app_for(&s), 180, 50);
+    let head = at_line(&text, "STATE");
+    assert!(
+        !head.contains("PIPELINE") && !head.contains("STEP"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_quiet_working_row_has_no_second_line() {
+    utc();
+    let mut s = board();
+    let now = s.now;
+    let mut busy = worker("quiet-one", "pantry", "working", "", 30, now);
+    busy.source = "pane".into();
+    busy.detail = "harness busy (claude-hook)".into();
+    busy.mode = "manual".into();
+    s.fleet.as_mut().unwrap().workers.push(busy);
+    let text = draw_light(&s, &default_app_for(&s), 180, 60);
+    let next = text.lines().nth(line_of(&text, "quiet-one") + 1).unwrap();
+    assert!(!next.contains("working"), "{next}\n{text}");
+    assert!(!text.contains("(agent busy)"), "{text}");
+}
+
+#[test]
+fn the_arrows_follow_the_board_top_to_bottom() {
+    utc();
+    let s = board();
+    let mut app = default_app_for(&s);
+    let n = crowsnest::app::visible_rows(&s, &app).len();
+    let mut last = 0;
+    for i in 0..n {
+        let text = draw_light(&s, &app, 180, 60);
+        let at = text
+            .lines()
+            .position(|l| l.contains('\u{25b8}'))
+            .unwrap_or_else(|| panic!("no cursor at {i}:\n{text}"));
+        assert!(i == 0 || at > last, "row {i} is above the last:\n{text}");
+        last = at;
+        app.apply(Action::Down, &s);
+    }
+}
+
+/// The README's remote second mates example: three remote machines at 120
+/// columns, tall enough for every section.
+#[test]
+fn readme_remote_sections_120() {
+    utc();
+    let s = with_remotes(3);
+    insta::assert_snapshot!(draw(&s, &watched_app_for(&s), 120, 64).backend());
 }

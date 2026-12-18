@@ -1,19 +1,21 @@
 //! Rendering. The Roster layout: one two-line row per worker, most urgent
 //! first, in one section per machine when remote second mates run on others,
 //! with an inline drawer on Enter; one host box per machine, tiled so they
-//! wrap onto more rows as machines are added; and a usage strip along the
-//! bottom edge. Below 140 columns the host boxes (and the runner panel, which
-//! is hidden by default) sit under the roster; from 140 columns they move to
-//! a right-hand column and the held captain calls get their own panel. Each
-//! panel can be hidden, and the rest take its room; the options menu is drawn
-//! over the middle of the screen.
+//! wrap onto more rows as machines are added; and a usage panel. Below 140
+//! columns the host boxes (and the runner panel, which is hidden by default)
+//! sit under the roster with the usage panel beside them; from 140 columns
+//! they move to a right-hand column and the held captain calls get their own
+//! panel. Each panel can be hidden, and the rest take its room; the options
+//! menu is drawn over the middle of the screen.
 
 mod fleet;
 mod menu;
 pub mod runners;
 pub mod theme;
 
-use crate::app::{App, Row, Trend, machine_of, remote_machines, visible_rows};
+use crate::app::{
+    App, Row, Stand, Trend, is_second_mate, machine_of, remote_machines, visible_rows,
+};
 use crate::config::Panel;
 use crate::model::{
     BacklogItem, CheckState, Host, PrChecks, Snapshot, StaleKind, StepStatus, Subagent,
@@ -274,14 +276,16 @@ fn draw_box(
 struct Cols {
     task: usize,
     project: Option<usize>,
+    /// The pipeline strip, when a row on screen has a run.
+    pipe: bool,
+    /// The step beside the strip, where there is room for it.
     step: Option<usize>,
-    kind: Option<usize>,
 }
 
 /// Column widths. Columns that hold a value (a duration, a PR and its checks,
 /// a step with its time) are sized for the longest value they can show, so
 /// they never truncate; only free text (task, project) gives way when the
-/// screen is narrow.
+/// screen is narrow, and the task takes every column left over.
 const PREFIX: usize = 13;
 const PIPE: usize = 9;
 /// `#1234 ✓ 12/12`, then a space before AGE.
@@ -290,45 +294,77 @@ const PRCOL: usize = 14;
 const AGE: usize = 6;
 /// The longest step with its time, `document 23h59m`; also `parked 23h59m`.
 const STEP: usize = 15;
-const PROJECT: usize = 14;
-const KIND: usize = 10;
+/// The most the project column takes.
+const PROJECT_MAX: usize = 16;
 const TASK_MIN: usize = 14;
-const TASK_MAX: usize = 32;
+/// The task width below which the pipeline column gives up its strip of
+/// steps, then the project its column, then the pipeline its step where a
+/// strip can take its place.
+const TASK_WANT: usize = 28;
+
+/// Whether a row has a no-mistakes run to show: its pipeline read here, or
+/// for a remote worker, its own home's reading of its run.
+fn has_run(row: &Row) -> bool {
+    row.pipeline.is_some() || (row.worker.is_remote_child() && row.worker.source == "run-step")
+}
 
 impl Cols {
-    /// Value columns first, then the project and step when they fit, then
-    /// the task name and kind take what is left.
-    fn for_width(w: usize) -> Cols {
-        let base = PREFIX + 1 + PIPE + 1 + PRCOL + AGE;
+    /// Value columns first, then the project and the pipeline while the
+    /// task keeps [`TASK_WANT`], and the task name takes what is left. The
+    /// pipeline column (its strip of steps and the step it is on) is only
+    /// there while a row has a run, and the project column is only as wide
+    /// as the longest project.
+    fn for_width(w: usize, rows: &[Row]) -> Cols {
+        let runs = rows.iter().any(has_run);
+        // Only a run read here has steps to draw; a remote one has its step.
+        let strips = rows
+            .iter()
+            .any(|r| r.pipeline.is_some_and(|p| !p.steps.is_empty()));
+        let project_w = rows
+            .iter()
+            .map(|r| r.worker.project.width())
+            .max()
+            .unwrap_or(0)
+            .clamp("PROJECT".len(), PROJECT_MAX);
         let mut c = Cols {
             task: TASK_MIN,
-            project: Some(PROJECT),
-            step: Some(STEP),
-            kind: None,
+            project: Some(project_w),
+            pipe: strips,
+            step: runs.then_some(STEP),
         };
         let used = |c: &Cols| {
-            base + c.task
+            PREFIX
+                + c.task
+                + 1
                 + c.project.map_or(0, |p| p + 1)
+                + if c.pipe { PIPE + 1 } else { 0 }
                 + c.step.map_or(0, |s| s + 1)
-                + c.kind.map_or(0, |k| k + 3)
+                + PRCOL
+                + AGE
         };
-        if used(&c) > w {
+        let short = |c: &Cols| used(&c.with_task(TASK_WANT)) > w;
+        if short(&c) && c.pipe && c.step.is_some() {
+            c.pipe = false;
+        }
+        if short(&c) {
             c.project = None;
         }
-        if used(&c) > w {
+        if short(&c) && c.step.is_some() && strips {
+            // The strip is narrower than the step: keep it.
             c.step = None;
+            c.pipe = true;
         }
-        let mut spare = w.saturating_sub(used(&c));
-        if spare >= KIND + 3 {
-            c.kind = Some(KIND);
-            spare -= KIND + 3;
-        }
-        c.task = if w < used(&c) {
-            (w.saturating_sub(used(&c) - c.task)).max(10)
-        } else {
-            c.task + spare.min(TASK_MAX - TASK_MIN)
-        };
+        c.task = (w + c.task).saturating_sub(used(&c)).max(10);
         c
+    }
+
+    fn with_task(&self, task: usize) -> Cols {
+        Cols {
+            task,
+            project: self.project,
+            pipe: self.pipe,
+            step: self.step,
+        }
     }
 
     fn header(&self, theme: &Theme) -> Line<'static> {
@@ -336,15 +372,13 @@ impl Cols {
         if let Some(p) = self.project {
             s.push_str(&rpad("PROJECT", p + 1));
         }
-        s.push_str(&rpad("PIPELINE", PIPE + 1));
-        if let Some(st) = self.step {
-            s.push_str(&rpad("STEP", st + 1));
+        // One column: the strip of steps and the step it is on.
+        let run_w = if self.pipe { PIPE + 1 } else { 0 } + self.step.map_or(0, |st| st + 1);
+        if run_w > 0 {
+            s.push_str(&rpad("PIPELINE", run_w));
         }
         s.push_str(&rpad("PR \u{00b7} CI", PRCOL));
         s.push_str(&lpad("AGE", AGE));
-        if self.kind.is_some() {
-            s.push_str("   KIND");
-        }
         Line::from(span(
             s,
             theme.dim().add_modifier(ratatui::style::Modifier::BOLD),
@@ -357,7 +391,11 @@ fn pr_number(url: &str) -> Option<String> {
 }
 
 fn pr_cell(theme: &Theme, row: &Row, w: usize) -> Vec<Span<'static>> {
-    let Some(url) = row.pr_url().filter(|_| row.state != WorkerState::Idle) else {
+    // A second mate's PR is one of its workers': they show it.
+    let Some(url) = row
+        .pr_url()
+        .filter(|_| row.state != WorkerState::Idle && !is_second_mate(row.worker))
+    else {
         return vec![span(rpad("-", w), theme.dim())];
     };
     let num = pr_number(url).unwrap_or_else(|| "PR".into());
@@ -427,7 +465,6 @@ fn step_label(row: &Row, now: i64) -> String {
     }
     match row.worker.kind.as_str() {
         "scout" => "scout".into(),
-        _ if row.worker.mode == "no-mistakes" => "not run".into(),
         _ => String::new(),
     }
 }
@@ -449,28 +486,112 @@ fn pipe_cells(theme: &Theme, row: &Row) -> Vec<Span<'static>> {
             }
             v
         }
-        _ if row.worker.mode == "no-mistakes" && row.worker.parent.is_none() => {
-            vec![span(theme.dot().repeat(PIPE), theme.dim())]
-        }
         _ => vec![span(" ".repeat(PIPE), Style::new())],
     }
 }
 
-fn now_text(row: &Row, now: i64) -> String {
+/// `2 decisions waiting`.
+fn decisions(n: usize) -> String {
+    format!("{n} decision{} waiting", if n == 1 { "" } else { "s" })
+}
+
+/// What firstmate adds to a second mate's state about its own health
+/// (` - pane gone`, `, summary 8d old`), or nothing.
+fn second_mate_health(detail: &str) -> &str {
+    let mut rest = detail;
+    if let Some(i) = rest.rfind(", summary ") {
+        let age = &rest[i + ", summary ".len()..];
+        if age
+            .strip_suffix(" old")
+            .is_some_and(|d| !d.is_empty() && !d.contains(' '))
+        {
+            rest = &rest[..i];
+        }
+    }
+    if let Some(r) = rest.strip_suffix(" - pane gone") {
+        rest = r;
+    }
+    &detail[rest.len()..]
+}
+
+/// A second mate's own line: how many workers it runs and where they
+/// stand, and how many of its decisions wait for the captain. A stale,
+/// blocked or failed second mate says why instead of counting.
+fn second_mate_text(row: &Row, all: &[Row]) -> String {
+    let health = second_mate_health(&row.worker.detail);
+    let broken = match row.state {
+        WorkerState::Stale => row.stale.as_ref().map(|s| format!("{}{health}", s.reason)),
+        WorkerState::Blocked | WorkerState::Failed => Some(row.worker.detail.clone()),
+        _ => None,
+    }
+    .filter(|t| !t.trim().is_empty());
+    let id = row.worker.id.as_str();
+    let mine: Vec<&Row> = all
+        .iter()
+        .filter(|r| r.worker.parent.as_deref() == Some(id))
+        .collect();
+    let mut parts = Vec::new();
+    if let Some(why) = broken {
+        parts.push(why);
+    } else if mine.is_empty() {
+        parts.push(format!("no workers{health}"));
+    } else {
+        let by: Vec<String> = [Stand::NeedsYou, Stand::Working, Stand::Waiting, Stand::Done]
+            .into_iter()
+            .filter_map(|st| {
+                let n = mine.iter().filter(|r| Stand::of(r.state) == st).count();
+                (n > 0).then(|| format!("{n} {}", st.title().to_lowercase()))
+            })
+            .collect();
+        parts.push(format!(
+            "{} worker{}: {}{health}",
+            mine.len(),
+            if mine.len() == 1 { "" } else { "s" },
+            by.join(", ")
+        ));
+    }
+    if !row.worker.open_decisions.is_empty() {
+        parts.push(decisions(row.worker.open_decisions.len()));
+    }
+    parts.join(" \u{00b7} ")
+}
+
+/// The first line of a note, without the `key=value` fields a status line
+/// may end with (`pr=... mode=no-mistakes`), which the columns already show.
+fn plain_note(note: &str) -> String {
+    let line = note.lines().next().unwrap_or_default().trim();
+    let mut words: Vec<&str> = line.split(' ').collect();
+    while words.last().is_some_and(|w| {
+        w.split_once('=').is_some_and(|(k, _)| {
+            !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+    }) {
+        words.pop();
+    }
+    words
+        .join(" ")
+        .trim_end_matches([',', ';', ' '])
+        .to_string()
+}
+
+/// A row's second line: a short plain summary of what it is doing, or why
+/// it is where it is. `None` when the first line already says it all.
+fn now_text(row: &Row, all: &[Row], now: i64) -> Option<String> {
     let w = row.worker;
+    if is_second_mate(w) {
+        return Some(second_mate_text(row, all));
+    }
     let note = w
         .last_event
         .as_ref()
-        .map(|e| e.note.trim().to_string())
+        .map(|e| plain_note(&e.note))
         .filter(|n| !n.is_empty());
-    match row.state {
-        WorkerState::Captain => {
-            let keys = w.open_decisions.join(", ");
-            match note {
-                Some(n) => format!("needs you ({keys}): {n}"),
-                None => format!("needs you ({keys})"),
-            }
-        }
+    let text = match row.state {
+        WorkerState::Done => return None,
+        WorkerState::Captain => match note {
+            Some(n) => format!("needs you: {n}"),
+            None => format!("needs you: {}", decisions(w.open_decisions.len())),
+        },
         WorkerState::Stale => {
             let reason = row
                 .stale
@@ -489,8 +610,10 @@ fn now_text(row: &Row, now: i64) -> String {
                         .quiet_for(now)
                         .map(|s| format!(" ({} ago)", timefmt::dur(s)))
                         .unwrap_or_default();
-                    return format!("nm {} {}: {}{ago}", a.step, a.round, a.last_activity)
-                        .replace("  ", " ");
+                    return Some(
+                        format!("nm {} {}: {}{ago}", a.step, a.round, a.last_activity)
+                            .replace("  ", " "),
+                    );
                 }
                 if p.is_parked() {
                     let gate = p.gate_step().map(|g| format!("{g} ")).unwrap_or_default();
@@ -498,36 +621,31 @@ fn now_text(row: &Row, now: i64) -> String {
                         .parked_for(now)
                         .map(|s| format!(", parked {}", timefmt::dur(s)))
                         .unwrap_or_default();
-                    return format!("nm {gate}gate: findings {}{parked}", p.findings);
+                    return Some(format!("nm {gate}gate: findings {}{parked}", p.findings));
                 }
                 if let Some(err) = &p.error {
-                    return format!("nm {}: {err}", p.status);
+                    return Some(format!("nm {}: {err}", p.status));
                 }
             }
             if let Some(until) = w.wait_until.filter(|u| *u > now) {
                 let when = timefmt::short_when(until, now);
-                return match note.as_deref().and_then(timefmt::until_iso) {
+                return Some(match note.as_deref().and_then(timefmt::until_iso) {
                     // The note already says when; show that time locally.
                     Some(iso) => note.as_deref().unwrap_or_default().replace(iso, &when),
                     None => format!("waiting until {when}: {}", note.unwrap_or_default()),
-                };
+                });
             }
-            match (row.state, note) {
-                (WorkerState::Working, _) if w.source == "pane" && w.detail.contains("busy") => {
-                    format!(
-                        "{} (agent busy)",
-                        w.last_event
-                            .as_ref()
-                            .map(|e| e.note.trim())
-                            .filter(|n| !n.is_empty())
-                            .unwrap_or("working")
-                    )
-                }
-                (_, Some(n)) if !matches!(row.state, WorkerState::Idle | WorkerState::Unknown) => n,
+            match note {
+                Some(n) if !matches!(row.state, WorkerState::Idle | WorkerState::Unknown) => n,
+                // A second mate's child has no notes; its detail is what it is doing.
+                _ if w.parent.is_some() => w.detail.clone(),
+                // Working with nothing said: the state word says it.
+                _ if row.state == WorkerState::Working => return None,
                 _ => w.detail.clone(),
             }
         }
-    }
+    };
+    Some(text).filter(|t| !t.trim().is_empty())
 }
 
 /// Rows that changed this recently are drawn as a block of reverse video.
@@ -540,9 +658,36 @@ fn changed_tag(t: &Theme, ago: i64) -> (String, Style) {
     (text, style)
 }
 
-fn roster_row(view: &View, row: &Row, cols: &Cols, selected: bool, w: usize) -> Vec<Line<'static>> {
+/// The name a row goes by: the task's title where firstmate has one, else
+/// its id. A worker of a second mate on this machine carries the second
+/// mate's id, since its section does not say whose it is.
+fn row_name(row: &Row) -> String {
+    let w = row.worker;
+    let name = w
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .unwrap_or(&w.id);
+    match &w.parent {
+        Some(p) if w.host.is_none() => format!("{p}/{name}"),
+        _ => name.to_string(),
+    }
+}
+
+fn roster_row(
+    view: &View,
+    row: &Row,
+    all: &[Row],
+    cols: &Cols,
+    selected: bool,
+    w: usize,
+) -> Vec<Line<'static>> {
     let t = &view.theme;
     let wk = row.worker;
+    // A done row is one dim line: it is there to be looked up, not watched.
+    let done = row.state == WorkerState::Done;
+    let quiet = |st: Style| if done { t.dim() } else { st };
     let mut l1: Vec<Span<'static>> = Vec::new();
     l1.push(span(
         if selected {
@@ -555,28 +700,26 @@ fn roster_row(view: &View, row: &Row, cols: &Cols, selected: bool, w: usize) -> 
     let badge = format!("{} {}", t.state_glyph(row.state), row.state.word());
     l1.push(span(rpad(&badge, 10), t.state(row.state)));
     l1.push(span(" ", Style::new()));
-    let name = match &wk.parent {
-        Some(p) => format!("{p}/{}", wk.id),
-        None => wk.id.clone(),
-    };
     let name_style = if selected || row.state == WorkerState::Captain {
         t.bold()
     } else {
-        t.plain()
+        quiet(t.plain())
     };
-    l1.push(span(rpad(&name, cols.task), name_style));
+    l1.push(span(rpad(&row_name(row), cols.task), name_style));
     l1.push(span(" ", Style::new()));
     if let Some(p) = cols.project {
         let st = if matches!(row.state, WorkerState::Idle | WorkerState::Unknown) {
             t.dim()
         } else {
-            t.plain()
+            quiet(t.plain())
         };
         l1.push(span(rpad(&wk.project, p), st));
         l1.push(span(" ", Style::new()));
     }
-    l1.extend(pipe_cells(t, row));
-    l1.push(span(" ", Style::new()));
+    if cols.pipe {
+        l1.extend(pipe_cells(t, row));
+        l1.push(span(" ", Style::new()));
+    }
     if let Some(s) = cols.step {
         let parked_late = row
             .stale
@@ -588,7 +731,14 @@ fn roster_row(view: &View, row: &Row, cols: &Cols, selected: bool, w: usize) -> 
         ));
         l1.push(span(" ", Style::new()));
     }
-    l1.extend(pr_cell(t, row, PRCOL));
+    if done {
+        l1.extend(pr_cell(t, row, PRCOL).into_iter().map(|s| {
+            let st = s.style;
+            s.style(st.patch(t.dim()))
+        }));
+    } else {
+        l1.extend(pr_cell(t, row, PRCOL));
+    }
     let age = wk
         .last_event
         .as_ref()
@@ -596,21 +746,20 @@ fn roster_row(view: &View, row: &Row, cols: &Cols, selected: bool, w: usize) -> 
         .map(timefmt::dur)
         .unwrap_or_else(|| "-".into());
     l1.push(span(lpad(&age, AGE), t.dim()));
-    if let Some(k) = cols.kind {
-        l1.push(span(format!("   {}", rpad(&wk.kind, k)), t.dim()));
-    }
     let style = match row.state {
         WorkerState::Captain => t.captain(),
         WorkerState::Stale => t.fg(ratatui::style::Color::Yellow),
         WorkerState::Blocked | WorkerState::Failed => t.fg(ratatui::style::Color::Red),
         _ => t.dim(),
     };
-    // The row's "changed Ns ago" sits at the right edge, so a quiet fleet
-    // still shows when each worker last did something.
+    // A row that has just changed says so at the right edge while the
+    // change is fresh; the AGE column says how long ago it last did
+    // anything after that.
     let key = wk.key();
     let tag = view
         .app
         .changed_ago(&key, view.snap.now)
+        .filter(|a| *a < FRESH_SECS)
         .map(|a| changed_tag(t, a));
     let tag_w = tag.as_ref().map_or(0, |(text, _)| text.width() + 1);
     let mut l2 = vec![span(" ".repeat(PREFIX), Style::new())];
@@ -626,7 +775,7 @@ fn roster_row(view: &View, row: &Row, cols: &Cols, selected: bool, w: usize) -> 
         .iter()
         .filter(|a| a.state(view.snap.now, th) == SubagentState::Running)
         .collect();
-    if !subs.is_empty() {
+    if !subs.is_empty() && !done {
         let count = format!("{}{}/{} ", t.g("\u{21b3}", "+"), running.len(), subs.len());
         let style = if running.is_empty() {
             t.dim()
@@ -635,18 +784,23 @@ fn roster_row(view: &View, row: &Row, cols: &Cols, selected: bool, w: usize) -> 
         };
         l2.push(span(count, style));
     }
+    let text = now_text(row, all, view.snap.now);
+    let with_l2 = text.is_some() || l2.len() > 1 || tag.is_some();
     let note_w = w.saturating_sub(width_of(&l2) + tag_w);
-    l2.push(span(rpad(&now_text(row, view.snap.now), note_w), style));
+    l2.push(span(rpad(&text.unwrap_or_default(), note_w), style));
     if let Some((text, style)) = tag {
         l2.push(span(" ", Style::new()));
         l2.push(span(text, style));
     }
-    let mut out = vec![fit(l1, w), fit(l2, w)];
+    let mut out = vec![fit(l1, w)];
+    if with_l2 {
+        out.push(fit(l2, w));
+    }
     // The open detail lists every subagent, so the running ones are not
     // repeated above it.
     if view.app.expanded.contains(&key) {
         out.extend(drawer(view, row, w));
-    } else {
+    } else if !done {
         let indent = [span(" ".repeat(PREFIX), Style::new())];
         for a in running {
             out.push(subagent_line(view, &indent, a, true, w));
@@ -1125,7 +1279,7 @@ fn roster_blocks(
     let t = &view.theme;
     let row_block = |i: usize| RosterBlock {
         row: Some(i),
-        lines: roster_row(view, &rows[i], cols, Some(i) == sel, w)
+        lines: roster_row(view, &rows[i], all, cols, Some(i) == sel, w)
             .into_iter()
             .map(Content::Line)
             .collect(),
@@ -1143,12 +1297,54 @@ fn roster_blocks(
             format!("  nothing needs you{place} (press f to change the filter)")
         }
     };
+    // Rows `idx` under a heading for each stand they are in: `NEEDS YOU 2`.
+    // A remote machine's second mates lead its section, above the headings.
+    let grouped = |idx: Vec<usize>, out: &mut Vec<RosterBlock>| {
+        let mut last = None;
+        for i in idx.iter().copied() {
+            let r = &rows[i];
+            if machine_of(view.snap, r.worker).is_some() && is_second_mate(r.worker) {
+                out.push(row_block(i));
+                continue;
+            }
+            let st = Stand::of(r.state);
+            if last != Some(st) {
+                last = Some(st);
+                let n = idx
+                    .iter()
+                    .filter(|j| {
+                        let o = &rows[**j];
+                        Stand::of(o.state) == st
+                            && !(machine_of(view.snap, o.worker).is_some()
+                                && is_second_mate(o.worker))
+                    })
+                    .count();
+                let style = match st {
+                    Stand::NeedsYou => t.captain(),
+                    Stand::Working => t.state(WorkerState::Working),
+                    _ => t.dim(),
+                }
+                .add_modifier(ratatui::style::Modifier::BOLD);
+                // The heading scrolls with the group's first row.
+                let mut b = row_block(i);
+                b.lines.insert(
+                    0,
+                    Content::Line(Line::from(span(format!("  {} {n}", st.title()), style))),
+                );
+                out.push(b);
+                continue;
+            }
+            out.push(row_block(i));
+        }
+    };
     let machines = remote_machines(view.snap);
     if machines.is_empty() {
         if rows.is_empty() {
             return vec![note(&filtered("workers in flight", ""))];
         }
-        return (0..rows.len()).map(row_block).collect();
+        let mut out = Vec::new();
+        grouped((0..rows.len()).collect(), &mut out);
+        return out;
     }
     let mut out = Vec::new();
     for m in std::iter::once(None).chain(machines.into_iter().map(Some)) {
@@ -1162,7 +1358,7 @@ fn roster_blocks(
         if mine.is_empty() {
             out.push(note(&filtered("workers", " on this machine")));
         }
-        out.extend(mine.into_iter().map(row_block));
+        grouped(mine, &mut out);
     }
     out
 }
@@ -1239,7 +1435,7 @@ fn roster(view: &View, buf: &mut Buffer, area: Rect, host: &str) {
         top.push(Content::Line(fit(vec![span(shown, t.warn())], w)));
     }
     top.push(Content::Sep);
-    let cols = Cols::for_width(w);
+    let cols = Cols::for_width(w, &rows);
     top.push(Content::Line(cols.header(t)));
 
     let mut bottom: Vec<Content> = Vec::new();
@@ -1764,202 +1960,164 @@ fn panel_mark(t: &Theme, p: Panel) -> &'static str {
 /// a projection made from so little use mean nothing.
 const COARSE_PROJECTION_BELOW: f64 = 20.0;
 
-/// The most rows the usage strip takes.
-const USAGE_ROWS: usize = 2;
+/// A usage bar's cells: narrow, or wide where the panel has room for it.
+const BAR_NARROW: usize = 6;
+const BAR_WIDE: usize = 12;
+/// The most a usage label is given.
+const LABEL_MAX: usize = 24;
 
-/// The label cap and gauge width of a usage strip item at detail `level`:
-/// 0 is the fullest; each level after it is leaner, and 3 is the label and
-/// percent alone.
-fn usage_level(level: u8) -> (usize, usize) {
-    match level {
-        0 => (22, 8),
-        1 => (14, 6),
-        2 => (10, 5),
-        _ => (10, 0),
-    }
-}
-
-/// What follows a usage window's percent at `level`: when it runs out, for
-/// one spent faster than its clock, else when it resets.
-fn usage_tail(view: &View, win: &crate::model::QuotaWindow, level: u8) -> Option<(String, Style)> {
-    let t = &view.theme;
-    let now = view.snap.now;
-    // quota-axi reports whole percents, so with little of the window used
-    // its projection is only good to the hour: `out ~Fri 12:00`.
-    let out = win.runs_out_at.map(|o| {
-        if win.pct_used < COARSE_PROJECTION_BELOW {
-            format!(
-                " out ~{}",
-                timefmt::short_when(timefmt::nearest_hour(o), now)
-            )
-        } else {
-            format!(" out {}", timefmt::short_when(o, now))
-        }
-    });
-    match (out, win.resets_at) {
-        (Some(o), _) if level <= 2 => Some((o, t.warn())),
-        (None, Some(r)) if level <= 1 => Some((
-            format!(" {}{}", t.refresh(), timefmt::short_when(r, now)),
-            t.dim(),
-        )),
-        _ => None,
-    }
-}
-
-/// One usage window for the strip at detail `level`: its label, gauge and
-/// percent, then when it runs out or resets where the level has room.
-fn usage_item(
-    view: &View,
-    win: &crate::model::QuotaWindow,
-    label: &str,
-    level: u8,
-) -> Vec<Span<'static>> {
-    let t = &view.theme;
-    let (cap, n) = usage_level(level);
-    let mut v = vec![span(format!("{} ", trunc(label, cap)), t.plain())];
-    if n > 0 {
-        // A tick where the use would be at an even pace, unless turned off.
-        let target = win.elapsed_pct.filter(|_| view.app.settings.usage_target);
-        v.extend(target_bar(t, win.pct_used, n, t.used(win.pct_used), target));
-        v.push(span(" ", Style::new()));
-    }
-    // Spent faster than its clock runs: it will run out before reset.
-    if win.short {
-        v.push(span(format!("{:.0}%", win.pct_used), t.warn()));
-        v.push(span(t.warn_glyph(), t.warn()));
+/// How many cells the usage bars get in a line `w` wide that keeps `fixed`
+/// for its other columns: wide only when the longest label (up to the most
+/// a label is given) still fits beside it, so labels and the reset column
+/// are never cut to widen the bar.
+fn usage_bar_cells(w: usize, fixed: usize, longest_label: usize) -> usize {
+    let label = longest_label.clamp(6, LABEL_MAX);
+    if w >= label + BAR_WIDE + fixed {
+        BAR_WIDE
     } else {
-        v.push(span(format!("{:.0}%", win.pct_used), t.bold()));
+        BAR_NARROW
     }
-    if let Some((text, style)) = usage_tail(view, win, level) {
-        v.push(span(text, style));
-    }
-    v
 }
 
-/// The usage strip along the bottom edge: every shown window on one or two
-/// rows, as full as the width lets them all be. Each provider's windows sit
-/// together after its name, most used first, and the provider with the most
-/// used window leads, so a nearly spent one is never cut off. Quota is
-/// shared by every machine, so there is one strip however many there are.
-pub(crate) fn usage_lines(view: &View, w: usize) -> Vec<Line<'static>> {
+/// `pct` rounded to the nearest whole cell of an `n`-cell bar: the usage
+/// bars fill in whole cells, without the host gauges' half cell.
+fn whole_cells(pct: f64, n: usize) -> f64 {
+    if n == 0 {
+        return pct;
+    }
+    (pct.clamp(0.0, 100.0) / 100.0 * n as f64).round() * 100.0 / n as f64
+}
+
+fn usage_panel(view: &View, buf: &mut Buffer, area: Rect) {
     let t = &view.theme;
-    let mut q = shown_usage(view);
+    let w = area.width.saturating_sub(4) as usize;
+    let rows = area.height.saturating_sub(2) as usize;
+    let q = shown_usage(view);
     let hidden = view.snap.quota.len() - q.len();
-    let head = vec![
-        span(format!(" {}", panel_mark(t, Panel::Usage)), t.bold()),
-        span("USAGE ", t.title()),
-    ];
-    let cont = vec![span(" ".repeat(width_of(&head)), Style::new())];
+    let one_provider = q
+        .iter()
+        .all(|x| x.provider == q.first().map(|f| f.provider.clone()).unwrap_or_default());
+    let mut lines: Vec<Content> = Vec::new();
     if q.is_empty() {
         let msg = match view.snap.fresh.get("quota").and_then(|f| f.error.clone()) {
-            Some(e) => (e, t.warn()),
-            None if hidden > 0 => ("every usage window is hidden".into(), t.dim()),
-            None => ("no usage windows reported".into(), t.dim()),
+            Some(e) => trunc(&e, w),
+            None if hidden > 0 => "every usage window is hidden".into(),
+            None => "no usage windows reported".into(),
         };
-        let mut l = head;
-        l.push(span(msg.0, msg.1));
-        return vec![fit(l, w)];
+        lines.push(Content::Line(Line::from(span(msg, t.dim()))));
     }
-    let mut most: std::collections::BTreeMap<String, f64> = Default::default();
-    for x in &q {
-        let m = most.entry(x.provider.clone()).or_insert(f64::MIN);
-        *m = m.max(x.pct_used);
-    }
-    let most = |p: &str| most.get(p).copied().unwrap_or_default();
-    q.sort_by(|a, b| {
-        most(&b.provider)
-            .total_cmp(&most(&a.provider))
-            .then_with(|| a.provider.cmp(&b.provider))
-            .then_with(|| b.pct_used.total_cmp(&a.pct_used))
-    });
-    let one_provider = q.iter().all(|x| x.provider == q[0].provider);
-    // Each item, and whether it starts its provider's group.
-    let items_at = |level: u8| -> Vec<(bool, Vec<Span<'static>>)> {
-        q.iter()
-            .enumerate()
-            .map(|(i, win)| {
-                let first = i == 0 || q[i - 1].provider != win.provider;
-                let mut v = Vec::new();
-                if first && !one_provider {
-                    v.push(span(format!("{} ", win.provider), t.dim()));
-                }
-                v.extend(usage_item(view, win, &win.label, level));
-                (first, v)
-            })
-            .collect()
-    };
-    let tail = (hidden > 0).then(|| (true, vec![span(format!("+{hidden} hidden"), t.dim())]));
-    let group_sep = span(format!(" {} ", t.divider()), t.border());
-    let item_sep = span("  ", Style::new());
-    // Lay items out over rows, a new provider's group starting a row when
-    // there is one to spare; None when they need more than `rows`.
-    let lay = |items: &[(bool, Vec<Span<'static>>)], rows: usize| -> Option<Vec<Line<'static>>> {
-        let groups = items.iter().filter(|(first, _)| *first).count();
-        let mut lines: Vec<Vec<Span<'static>>> = vec![head.clone()];
-        let mut empty = true;
-        for (first, item) in items {
-            let sep = if *first { &group_sep } else { &item_sep };
-            let spare = rows > lines.len() && groups <= rows;
-            let cur = lines.last_mut().unwrap();
-            let fits = width_of(cur) + sep.content.width() + width_of(item) <= w;
-            if !empty && (!fits || (*first && spare)) {
-                if lines.len() == rows {
-                    return None;
-                }
-                let mut next = cont.clone();
-                next.extend(item.iter().cloned());
-                lines.push(next);
+    // Most-used windows first, so a nearly spent one is never cut off.
+    let mut q = q;
+    q.sort_by(|a, b| b.pct_used.total_cmp(&a.pct_used));
+    let with_reset = w >= 44;
+    // `  ↻ Sat 02:00`, or `  out Fri 12:18` for a window that runs out
+    // first. quota-axi reports whole percents, so with little of the window
+    // used its projection is only good to the hour: `  out ~Fri 12:00`.
+    let out_at = |win: &crate::model::QuotaWindow| {
+        win.runs_out_at.map(|o| {
+            if win.pct_used < COARSE_PROJECTION_BELOW {
+                format!(
+                    "  out ~{}",
+                    timefmt::short_when(timefmt::nearest_hour(o), view.snap.now)
+                )
             } else {
-                if !empty {
-                    cur.push(sep.clone());
-                }
-                cur.extend(item.iter().cloned());
+                format!("  out {}", timefmt::short_when(o, view.snap.now))
             }
-            if width_of(lines.last().unwrap()) > w {
-                return None;
-            }
-            empty = false;
-        }
-        Some(lines.into_iter().map(Line::from).collect())
+        })
     };
-    for (level, rows) in [
-        (0, 1),
-        (1, 1),
-        (0, 2),
-        (1, 2),
-        (2, 1),
-        (2, 2),
-        (3, 1),
-        (3, 2),
-    ] {
-        let mut items = items_at(level);
-        items.extend(tail.clone());
-        if let Some(lines) = lay(&items, rows.min(USAGE_ROWS)) {
-            return lines;
+    let reset_w = q
+        .iter()
+        .take(rows)
+        .filter_map(|w| out_at(w))
+        .map(|o| o.width())
+        .max()
+        .unwrap_or(0)
+        .max(13);
+    let ahead = |w: &crate::model::QuotaWindow| w.short;
+    // A column for the mark of a window that will run out, when one does.
+    let mark_w = usize::from(q.iter().take(rows).any(|w| ahead(w)));
+    let shown = if q.len() > rows {
+        rows.saturating_sub(1)
+    } else {
+        q.len()
+    };
+    let label = |win: &crate::model::QuotaWindow| {
+        if one_provider {
+            win.label.clone()
+        } else {
+            format!("{} {}", win.provider, win.label)
         }
-    }
-    // Too many for even the leanest form: as many as fit, then a count.
-    let items = items_at(3);
-    for keep in (0..items.len()).rev() {
-        let mut some = items[..keep].to_vec();
-        let more = items.len() - keep + hidden;
-        some.push((false, vec![span(format!("+{more} more"), t.dim())]));
-        if let Some(lines) = lay(&some, USAGE_ROWS) {
-            return lines;
+    };
+    // The space, the percentage, the mark and the reset or run-out time.
+    let fixed = 6 + mark_w + if with_reset { reset_w } else { 0 };
+    let longest = q
+        .iter()
+        .take(shown)
+        .map(|win| label(win).width())
+        .max()
+        .unwrap_or(0);
+    let n = usage_bar_cells(w, fixed, longest);
+    let label_w = w.saturating_sub(n + fixed).clamp(6, LABEL_MAX);
+    let target = view.app.settings.usage_target;
+    for win in q.iter().take(shown) {
+        let mut l = vec![
+            span(rpad(&label(win), label_w), t.plain()),
+            span(" ", Style::new()),
+        ];
+        l.extend(target_bar(
+            t,
+            whole_cells(win.pct_used, n),
+            n,
+            t.used(win.pct_used),
+            win.elapsed_pct.filter(|_| target),
+        ));
+        // Spent faster than its clock runs: it will run out before reset.
+        // The mark follows the number, as the host panel's warnings do.
+        if ahead(win) {
+            l.push(span(format!(" {:>3.0}%", win.pct_used), t.warn()));
+            l.push(span(t.warn_glyph(), t.warn()));
+        } else {
+            l.push(span(format!(" {:>3.0}%", win.pct_used), t.plain()));
+            if mark_w > 0 {
+                l.push(span(" ", Style::new()));
+            }
         }
-    }
-    vec![fit(head, w)]
-}
-
-/// Draw the usage strip.
-fn usage_strip(view: &View, buf: &mut Buffer, area: Rect) {
-    for (i, l) in usage_lines(view, area.width as usize).iter().enumerate() {
-        let y = area.y + i as u16;
-        if y >= area.bottom() {
-            break;
+        if let (Some(o), true) = (out_at(win), with_reset) {
+            l.push(span(o, t.warn()));
+        } else if let (Some(r), true) = (win.resets_at, with_reset) {
+            l.push(span(
+                format!(
+                    "  {} {}",
+                    t.refresh(),
+                    timefmt::short_when(r, view.snap.now)
+                ),
+                t.dim(),
+            ));
         }
-        buf.set_line(area.x, y, l, area.width);
+        lines.push(Content::Line(fit(l, w)));
     }
+    if q.len() > shown {
+        lines.push(Content::Line(Line::from(span(
+            format!("+{} more windows", q.len() - shown),
+            t.dim(),
+        ))));
+    }
+    draw_box(
+        buf,
+        area,
+        t,
+        vec![
+            span(panel_mark(t, Panel::Usage), t.bold()),
+            span("USAGE", t.bold()),
+        ],
+        if hidden > 0 {
+            vec![span(format!("{hidden} hidden"), t.dim())]
+        } else {
+            vec![]
+        },
+        t.border(),
+        lines,
+    );
 }
 
 /// Backlog items held for the captain, oldest first (wide layout only).
@@ -2309,7 +2467,8 @@ fn help(view: &View, buf: &mut Buffer, area: Rect) {
     ])));
     lines.push(Content::Sep);
     for text in [
-        "Each row ends with when it changed; a block means just now.".to_string(),
+        "Rows go by where they stand: needs you, working, waiting, done.".to_string(),
+        "A row that just changed says so in a block; AGE is its last status.".to_string(),
         format!(
             "{}1/3: subagents running of all; running ones are listed below.",
             t.g("\u{21b3}", "+")
@@ -2368,7 +2527,7 @@ fn draw_panel(view: &View, buf: &mut Buffer, p: Panel, r: Rect, host: &str, with
         Panel::Roster => main_panel(view, buf, r, host),
         Panel::Runners => runners::panel(view, buf, r, with_jobs),
         Panel::Host => host_panel(view, buf, r, false),
-        Panel::Usage => usage_strip(view, buf, r),
+        Panel::Usage => usage_panel(view, buf, r),
         Panel::Held => held_panel(view, buf, r),
     }
 }
@@ -2384,18 +2543,6 @@ const RUNNERS_H: u16 = 7;
 pub fn render(buf: &mut Buffer, area: Rect, view: &View, host: &str) {
     let [main, foot] = Layout::vertical([Constraint::Min(6), Constraint::Length(1)]).areas(area);
     let settings = &view.app.settings;
-    // Usage is a strip along the bottom edge, above the footer, the whole
-    // width in every layout.
-    let usage_h = if settings.shown(Panel::Usage) && main.height >= 12 {
-        usage_lines(view, main.width as usize).len() as u16
-    } else {
-        0
-    };
-    let [main, strip] =
-        Layout::vertical([Constraint::Min(0), Constraint::Length(usage_h)]).areas(main);
-    if usage_h > 0 {
-        usage_strip(view, buf, strip);
-    }
     let wide = area.width >= WIDE;
     let roster_shown = settings.shown(Panel::Roster);
     // Where the options menu may sit: over a panel it covers whole, never
@@ -2408,9 +2555,7 @@ pub fn render(buf: &mut Buffer, area: Rect, view: &View, host: &str) {
     let side: Vec<Panel> = Panel::ALL[1..]
         .iter()
         .copied()
-        .filter(|p| {
-            settings.shown(*p) && *p != Panel::Usage && (wide || *p != Panel::Held || !roster_shown)
-        })
+        .filter(|p| settings.shown(*p) && (wide || *p != Panel::Held || !roster_shown))
         .filter(|p| !(fleet && *p == Panel::Held))
         .collect();
     if roster_shown && side.is_empty() {
@@ -2424,42 +2569,63 @@ pub fn render(buf: &mut Buffer, area: Rect, view: &View, host: &str) {
         menu_area = left;
     } else if roster_shown {
         // Under the roster, while it keeps its rows: the host boxes, with
-        // the runner panel as their first tile when it is shown.
+        // the runner panel as their first tile when it is shown, and the
+        // usage panel to their right with a tile's share of the width.
         let room = main.height.saturating_sub(ROSTER_MIN);
         let with_runners = side.contains(&Panel::Runners);
+        let with_usage = side.contains(&Panel::Usage);
+        let usage_w = |runners: bool, hosts: bool| -> u16 {
+            if !with_usage {
+                return 0;
+            }
+            let tiles = usize::from(runners) + if hosts { host_boxes(view) } else { 0 };
+            main.width / (tiles as u16 + 1)
+        };
         let band = if side.contains(&Panel::Host) {
             [with_runners, false]
                 .into_iter()
-                .map(|r| (r, host_panel_height(view, main.width, r)))
+                .map(|r| {
+                    let h = host_panel_height(view, main.width - usage_w(r, true), r);
+                    (r, if with_usage { h.max(RUNNERS_H) } else { h })
+                })
                 .find(|(_, h)| *h <= room)
         } else {
             None
         };
         let band_h = match band {
             Some((_, h)) => h,
-            None if with_runners && RUNNERS_H <= room => RUNNERS_H,
+            None if (with_runners || with_usage) && RUNNERS_H <= room => RUNNERS_H,
             None => 0,
         };
         let [roster_area, band_area] =
             Layout::vertical([Constraint::Min(ROSTER_MIN), Constraint::Length(band_h)]).areas(main);
         main_panel(view, buf, roster_area, host);
         menu_area = roster_area;
-        match band {
-            Some((runners, _)) => host_panel(view, buf, band_area, runners),
-            None if band_h > 0 => runners::panel(view, buf, band_area, false),
-            None => {}
+        if band_h > 0 {
+            let runners = band.map_or(with_runners, |(r, _)| r);
+            let [left, right] = Layout::horizontal([
+                Constraint::Min(0),
+                Constraint::Length(usage_w(runners, band.is_some())),
+            ])
+            .areas(band_area);
+            match band {
+                Some((r, _)) => host_panel(view, buf, left, r),
+                None if runners => runners::panel(view, buf, left, false),
+                None => {}
+            }
+            if with_usage {
+                usage_panel(view, buf, right);
+            }
         }
     } else if side.is_empty() {
-        let msg = if settings.shown(Panel::Usage) {
-            "every panel but usage is hidden: press 1-5 to show one, or o for options"
-        } else {
-            "every panel is hidden: press 1-5 to show one, or o for options"
-        };
-        let msg = trunc(msg, main.width as usize);
+        let msg = trunc(
+            "every panel is hidden: press 1-5 to show one, or o for options",
+            main.width as usize,
+        );
         let x = main.x + main.width.saturating_sub(msg.width() as u16) / 2;
         buf.set_string(x, main.y + main.height / 2, msg, view.theme.dim());
     } else if wide {
-        // Lists (runners, held calls) on the left, the host boxes on the right.
+        // Lists (runners, held calls) on the left, gauges (host, usage) on the right.
         let (lists, gauges): (Vec<Panel>, Vec<Panel>) = side
             .iter()
             .partition(|p| matches!(p, Panel::Runners | Panel::Held));
@@ -2500,11 +2666,12 @@ fn stack(view: &View, buf: &mut Buffer, col: Rect, panels: &[Panel], host: &str)
         .find(|p| panels.contains(p))
         .or(panels.last().copied());
     let runner_h = runners::wide_height(view, col.width);
+    let usage_h = (shown_usage(view).len().max(1) + 2) as u16;
     let heights = panels.iter().map(|p| match p {
         _ if Some(*p) == filler => Constraint::Min(0),
         Panel::Runners => Constraint::Length(runner_h.min(col.height / 2).max(3)),
         Panel::Host => Constraint::Length(host_panel_height(view, col.width, false)),
-        Panel::Usage => Constraint::Length(usage_lines(view, col.width as usize).len() as u16),
+        Panel::Usage => Constraint::Length(usage_h),
         Panel::Roster | Panel::Held => Constraint::Min(0),
     });
     let rects = Layout::vertical(heights).split(col);
@@ -2546,6 +2713,29 @@ pub fn asking(snap: &Snapshot, th: &Thresholds) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_mates_health_is_only_what_the_fleet_reader_appends() {
+        assert_eq!(second_mate_health("no active child work"), "");
+        assert_eq!(
+            second_mate_health("no active child work - pane gone"),
+            " - pane gone"
+        );
+        assert_eq!(
+            second_mate_health("running 2 - pane gone, summary 8d old"),
+            " - pane gone, summary 8d old"
+        );
+        assert_eq!(
+            second_mate_health("running 2, summary 1h35m old"),
+            ", summary 1h35m old"
+        );
+        assert_eq!(second_mate_health("posted PR, summary on #12"), "");
+        assert_eq!(second_mate_health("pane gone - pane gone later"), "");
+        assert_eq!(
+            second_mate_health("posted PR, summary on #12, summary 2d old"),
+            ", summary 2d old"
+        );
+    }
 
     /// A bar's text, and the cell its tick is drawn in.
     fn drawn(theme: &Theme, pct: f64, n: usize, target: Option<f64>) -> (String, Option<usize>) {
@@ -2609,5 +2799,17 @@ mod tests {
         let t = Theme::new(false, true);
         assert_eq!(drawn(&t, 35.0, 6, Some(92.0)).0, "##---|");
         assert_eq!(drawn(&t, 86.0, 6, Some(79.0)).0, "####|-");
+    }
+
+    #[test]
+    fn usage_bars_widen_only_beside_whole_labels() {
+        // 6 for the space and percentage, 13 for the reset.
+        let fixed = 6 + 13;
+        assert_eq!(usage_bar_cells(29, 6, 17), BAR_NARROW, "a narrow panel");
+        assert_eq!(usage_bar_cells(46, fixed, 28), BAR_NARROW, "a long label");
+        assert_eq!(usage_bar_cells(17 + 12 + fixed, fixed, 17), BAR_WIDE);
+        assert_eq!(usage_bar_cells(17 + 11 + fixed, fixed, 17), BAR_NARROW);
+        // A label longer than labels are given only needs that much.
+        assert_eq!(usage_bar_cells(LABEL_MAX + 12 + fixed, fixed, 40), BAR_WIDE);
     }
 }
