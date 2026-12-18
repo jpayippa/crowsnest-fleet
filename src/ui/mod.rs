@@ -498,11 +498,20 @@ fn decisions(n: usize) -> String {
 /// What firstmate adds to a second mate's state about its own health
 /// (` - pane gone`, `, summary 8d old`), or nothing.
 fn second_mate_health(detail: &str) -> &str {
-    [" - pane gone", ", summary "]
-        .into_iter()
-        .filter_map(|m| detail.find(m))
-        .min()
-        .map_or("", |i| &detail[i..])
+    let mut rest = detail;
+    if let Some(i) = rest.rfind(", summary ") {
+        let age = &rest[i + ", summary ".len()..];
+        if age
+            .strip_suffix(" old")
+            .is_some_and(|d| !d.is_empty() && !d.contains(' '))
+        {
+            rest = &rest[..i];
+        }
+    }
+    if let Some(r) = rest.strip_suffix(" - pane gone") {
+        rest = r;
+    }
+    &detail[rest.len()..]
 }
 
 /// A second mate's own line: how many workers it runs and where they
@@ -2702,6 +2711,29 @@ pub fn asking(snap: &Snapshot, th: &Thresholds) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_mates_health_is_only_what_the_fleet_reader_appends() {
+        assert_eq!(second_mate_health("no active child work"), "");
+        assert_eq!(
+            second_mate_health("no active child work - pane gone"),
+            " - pane gone"
+        );
+        assert_eq!(
+            second_mate_health("running 2 - pane gone, summary 8d old"),
+            " - pane gone, summary 8d old"
+        );
+        assert_eq!(
+            second_mate_health("running 2, summary 1h35m old"),
+            ", summary 1h35m old"
+        );
+        assert_eq!(second_mate_health("posted PR, summary on #12"), "");
+        assert_eq!(second_mate_health("pane gone - pane gone later"), "");
+        assert_eq!(
+            second_mate_health("posted PR, summary on #12, summary 2d old"),
+            ", summary 2d old"
+        );
+    }
 
     /// A bar's text, and the cell its tick is drawn in.
     fn drawn(theme: &Theme, pct: f64, n: usize, target: Option<f64>) -> (String, Option<usize>) {
