@@ -13,7 +13,9 @@ mod menu;
 pub mod runners;
 pub mod theme;
 
-use crate::app::{App, Row, Trend, machine_of, remote_machines, visible_rows};
+use crate::app::{
+    App, Row, Stand, Trend, is_second_mate, machine_of, remote_machines, visible_rows,
+};
 use crate::config::Panel;
 use crate::model::{
     BacklogItem, CheckState, Host, PrChecks, Snapshot, StaleKind, StepStatus, Subagent,
@@ -274,14 +276,16 @@ fn draw_box(
 struct Cols {
     task: usize,
     project: Option<usize>,
+    /// The pipeline strip, when a row on screen has a run.
+    pipe: bool,
+    /// The step beside the strip, where there is room for it.
     step: Option<usize>,
-    kind: Option<usize>,
 }
 
 /// Column widths. Columns that hold a value (a duration, a PR and its checks,
 /// a step with its time) are sized for the longest value they can show, so
 /// they never truncate; only free text (task, project) gives way when the
-/// screen is narrow.
+/// screen is narrow, and the task takes every column left over.
 const PREFIX: usize = 13;
 const PIPE: usize = 9;
 /// `#1234 ✓ 12/12`, then a space before AGE.
@@ -290,45 +294,77 @@ const PRCOL: usize = 14;
 const AGE: usize = 6;
 /// The longest step with its time, `document 23h59m`; also `parked 23h59m`.
 const STEP: usize = 15;
-const PROJECT: usize = 14;
-const KIND: usize = 10;
+/// The most the project column takes.
+const PROJECT_MAX: usize = 16;
 const TASK_MIN: usize = 14;
-const TASK_MAX: usize = 32;
+/// The task width below which the pipeline column gives up its strip of
+/// steps, then the project its column, then the pipeline its step where a
+/// strip can take its place.
+const TASK_WANT: usize = 28;
+
+/// Whether a row has a no-mistakes run to show: its pipeline read here, or
+/// for a remote worker, its own home's reading of its run.
+fn has_run(row: &Row) -> bool {
+    row.pipeline.is_some() || (row.worker.is_remote_child() && row.worker.source == "run-step")
+}
 
 impl Cols {
-    /// Value columns first, then the project and step when they fit, then
-    /// the task name and kind take what is left.
-    fn for_width(w: usize) -> Cols {
-        let base = PREFIX + 1 + PIPE + 1 + PRCOL + AGE;
+    /// Value columns first, then the project and the pipeline while the
+    /// task keeps [`TASK_WANT`], and the task name takes what is left. The
+    /// pipeline column (its strip of steps and the step it is on) is only
+    /// there while a row has a run, and the project column is only as wide
+    /// as the longest project.
+    fn for_width(w: usize, rows: &[Row]) -> Cols {
+        let runs = rows.iter().any(has_run);
+        // Only a run read here has steps to draw; a remote one has its step.
+        let strips = rows
+            .iter()
+            .any(|r| r.pipeline.is_some_and(|p| !p.steps.is_empty()));
+        let project_w = rows
+            .iter()
+            .map(|r| r.worker.project.width())
+            .max()
+            .unwrap_or(0)
+            .clamp("PROJECT".len(), PROJECT_MAX);
         let mut c = Cols {
             task: TASK_MIN,
-            project: Some(PROJECT),
-            step: Some(STEP),
-            kind: None,
+            project: Some(project_w),
+            pipe: strips,
+            step: runs.then_some(STEP),
         };
         let used = |c: &Cols| {
-            base + c.task
+            PREFIX
+                + c.task
+                + 1
                 + c.project.map_or(0, |p| p + 1)
+                + if c.pipe { PIPE + 1 } else { 0 }
                 + c.step.map_or(0, |s| s + 1)
-                + c.kind.map_or(0, |k| k + 3)
+                + PRCOL
+                + AGE
         };
-        if used(&c) > w {
+        let short = |c: &Cols| used(&c.with_task(TASK_WANT)) > w;
+        if short(&c) && c.pipe && c.step.is_some() {
+            c.pipe = false;
+        }
+        if short(&c) {
             c.project = None;
         }
-        if used(&c) > w {
+        if short(&c) && c.step.is_some() && strips {
+            // The strip is narrower than the step: keep it.
             c.step = None;
+            c.pipe = true;
         }
-        let mut spare = w.saturating_sub(used(&c));
-        if spare >= KIND + 3 {
-            c.kind = Some(KIND);
-            spare -= KIND + 3;
-        }
-        c.task = if w < used(&c) {
-            (w.saturating_sub(used(&c) - c.task)).max(10)
-        } else {
-            c.task + spare.min(TASK_MAX - TASK_MIN)
-        };
+        c.task = (w + c.task).saturating_sub(used(&c)).max(10);
         c
+    }
+
+    fn with_task(&self, task: usize) -> Cols {
+        Cols {
+            task,
+            project: self.project,
+            pipe: self.pipe,
+            step: self.step,
+        }
     }
 
     fn header(&self, theme: &Theme) -> Line<'static> {
@@ -336,15 +372,13 @@ impl Cols {
         if let Some(p) = self.project {
             s.push_str(&rpad("PROJECT", p + 1));
         }
-        s.push_str(&rpad("PIPELINE", PIPE + 1));
-        if let Some(st) = self.step {
-            s.push_str(&rpad("STEP", st + 1));
+        // One column: the strip of steps and the step it is on.
+        let run_w = if self.pipe { PIPE + 1 } else { 0 } + self.step.map_or(0, |st| st + 1);
+        if run_w > 0 {
+            s.push_str(&rpad("PIPELINE", run_w));
         }
         s.push_str(&rpad("PR \u{00b7} CI", PRCOL));
         s.push_str(&lpad("AGE", AGE));
-        if self.kind.is_some() {
-            s.push_str("   KIND");
-        }
         Line::from(span(
             s,
             theme.dim().add_modifier(ratatui::style::Modifier::BOLD),
@@ -357,7 +391,11 @@ fn pr_number(url: &str) -> Option<String> {
 }
 
 fn pr_cell(theme: &Theme, row: &Row, w: usize) -> Vec<Span<'static>> {
-    let Some(url) = row.pr_url().filter(|_| row.state != WorkerState::Idle) else {
+    // A second mate's PR is one of its workers': they show it.
+    let Some(url) = row
+        .pr_url()
+        .filter(|_| row.state != WorkerState::Idle && !is_second_mate(row.worker))
+    else {
         return vec![span(rpad("-", w), theme.dim())];
     };
     let num = pr_number(url).unwrap_or_else(|| "PR".into());
@@ -427,7 +465,6 @@ fn step_label(row: &Row, now: i64) -> String {
     }
     match row.worker.kind.as_str() {
         "scout" => "scout".into(),
-        _ if row.worker.mode == "no-mistakes" => "not run".into(),
         _ => String::new(),
     }
 }
@@ -449,28 +486,83 @@ fn pipe_cells(theme: &Theme, row: &Row) -> Vec<Span<'static>> {
             }
             v
         }
-        _ if row.worker.mode == "no-mistakes" && row.worker.parent.is_none() => {
-            vec![span(theme.dot().repeat(PIPE), theme.dim())]
-        }
         _ => vec![span(" ".repeat(PIPE), Style::new())],
     }
 }
 
-fn now_text(row: &Row, now: i64) -> String {
+/// `2 decisions waiting`.
+fn decisions(n: usize) -> String {
+    format!("{n} decision{} waiting", if n == 1 { "" } else { "s" })
+}
+
+/// A second mate's own line: how many workers it runs and where they
+/// stand, and how many of its decisions wait for the captain.
+fn second_mate_text(row: &Row, all: &[Row]) -> String {
+    let id = row.worker.id.as_str();
+    let mine: Vec<&Row> = all
+        .iter()
+        .filter(|r| r.worker.parent.as_deref() == Some(id))
+        .collect();
+    let mut parts = Vec::new();
+    if mine.is_empty() {
+        parts.push("no workers".to_string());
+    } else {
+        let by: Vec<String> = [Stand::NeedsYou, Stand::Working, Stand::Waiting, Stand::Done]
+            .into_iter()
+            .filter_map(|st| {
+                let n = mine.iter().filter(|r| Stand::of(r.state) == st).count();
+                (n > 0).then(|| format!("{n} {}", st.title().to_lowercase()))
+            })
+            .collect();
+        parts.push(format!(
+            "{} worker{}: {}",
+            mine.len(),
+            if mine.len() == 1 { "" } else { "s" },
+            by.join(", ")
+        ));
+    }
+    if !row.worker.open_decisions.is_empty() {
+        parts.push(decisions(row.worker.open_decisions.len()));
+    }
+    parts.join(" \u{00b7} ")
+}
+
+/// The first line of a note, without the `key=value` fields a status line
+/// may end with (`pr=... mode=no-mistakes`), which the columns already show.
+fn plain_note(note: &str) -> String {
+    let line = note.lines().next().unwrap_or_default().trim();
+    let mut words: Vec<&str> = line.split(' ').collect();
+    while words.last().is_some_and(|w| {
+        w.split_once('=').is_some_and(|(k, _)| {
+            !k.is_empty() && k.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+    }) {
+        words.pop();
+    }
+    words
+        .join(" ")
+        .trim_end_matches([',', ';', ' '])
+        .to_string()
+}
+
+/// A row's second line: a short plain summary of what it is doing, or why
+/// it is where it is. `None` when the first line already says it all.
+fn now_text(row: &Row, all: &[Row], now: i64) -> Option<String> {
     let w = row.worker;
+    if is_second_mate(w) {
+        return Some(second_mate_text(row, all));
+    }
     let note = w
         .last_event
         .as_ref()
-        .map(|e| e.note.trim().to_string())
+        .map(|e| plain_note(&e.note))
         .filter(|n| !n.is_empty());
-    match row.state {
-        WorkerState::Captain => {
-            let keys = w.open_decisions.join(", ");
-            match note {
-                Some(n) => format!("needs you ({keys}): {n}"),
-                None => format!("needs you ({keys})"),
-            }
-        }
+    let text = match row.state {
+        WorkerState::Done => return None,
+        WorkerState::Captain => match note {
+            Some(n) => format!("needs you: {n}"),
+            None => format!("needs you: {}", decisions(w.open_decisions.len())),
+        },
         WorkerState::Stale => {
             let reason = row
                 .stale
@@ -489,8 +581,10 @@ fn now_text(row: &Row, now: i64) -> String {
                         .quiet_for(now)
                         .map(|s| format!(" ({} ago)", timefmt::dur(s)))
                         .unwrap_or_default();
-                    return format!("nm {} {}: {}{ago}", a.step, a.round, a.last_activity)
-                        .replace("  ", " ");
+                    return Some(
+                        format!("nm {} {}: {}{ago}", a.step, a.round, a.last_activity)
+                            .replace("  ", " "),
+                    );
                 }
                 if p.is_parked() {
                     let gate = p.gate_step().map(|g| format!("{g} ")).unwrap_or_default();
@@ -498,36 +592,29 @@ fn now_text(row: &Row, now: i64) -> String {
                         .parked_for(now)
                         .map(|s| format!(", parked {}", timefmt::dur(s)))
                         .unwrap_or_default();
-                    return format!("nm {gate}gate: findings {}{parked}", p.findings);
+                    return Some(format!("nm {gate}gate: findings {}{parked}", p.findings));
                 }
                 if let Some(err) = &p.error {
-                    return format!("nm {}: {err}", p.status);
+                    return Some(format!("nm {}: {err}", p.status));
                 }
             }
             if let Some(until) = w.wait_until.filter(|u| *u > now) {
                 let when = timefmt::short_when(until, now);
-                return match note.as_deref().and_then(timefmt::until_iso) {
+                return Some(match note.as_deref().and_then(timefmt::until_iso) {
                     // The note already says when; show that time locally.
                     Some(iso) => note.as_deref().unwrap_or_default().replace(iso, &when),
                     None => format!("waiting until {when}: {}", note.unwrap_or_default()),
-                };
+                });
             }
-            match (row.state, note) {
-                (WorkerState::Working, _) if w.source == "pane" && w.detail.contains("busy") => {
-                    format!(
-                        "{} (agent busy)",
-                        w.last_event
-                            .as_ref()
-                            .map(|e| e.note.trim())
-                            .filter(|n| !n.is_empty())
-                            .unwrap_or("working")
-                    )
-                }
-                (_, Some(n)) if !matches!(row.state, WorkerState::Idle | WorkerState::Unknown) => n,
+            match note {
+                Some(n) if !matches!(row.state, WorkerState::Idle | WorkerState::Unknown) => n,
+                // Working with nothing said: the state word says it.
+                _ if row.state == WorkerState::Working => return None,
                 _ => w.detail.clone(),
             }
         }
-    }
+    };
+    Some(text).filter(|t| !t.trim().is_empty())
 }
 
 /// Rows that changed this recently are drawn as a block of reverse video.
@@ -540,9 +627,31 @@ fn changed_tag(t: &Theme, ago: i64) -> (String, Style) {
     (text, style)
 }
 
-fn roster_row(view: &View, row: &Row, cols: &Cols, selected: bool, w: usize) -> Vec<Line<'static>> {
+/// The name a row goes by: the task's title where firstmate has one, else
+/// its id.
+fn row_name(row: &Row) -> String {
+    row.worker
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .unwrap_or(&row.worker.id)
+        .to_string()
+}
+
+fn roster_row(
+    view: &View,
+    row: &Row,
+    all: &[Row],
+    cols: &Cols,
+    selected: bool,
+    w: usize,
+) -> Vec<Line<'static>> {
     let t = &view.theme;
     let wk = row.worker;
+    // A done row is one dim line: it is there to be looked up, not watched.
+    let done = row.state == WorkerState::Done;
+    let quiet = |st: Style| if done { t.dim() } else { st };
     let mut l1: Vec<Span<'static>> = Vec::new();
     l1.push(span(
         if selected {
@@ -555,28 +664,26 @@ fn roster_row(view: &View, row: &Row, cols: &Cols, selected: bool, w: usize) -> 
     let badge = format!("{} {}", t.state_glyph(row.state), row.state.word());
     l1.push(span(rpad(&badge, 10), t.state(row.state)));
     l1.push(span(" ", Style::new()));
-    let name = match &wk.parent {
-        Some(p) => format!("{p}/{}", wk.id),
-        None => wk.id.clone(),
-    };
     let name_style = if selected || row.state == WorkerState::Captain {
         t.bold()
     } else {
-        t.plain()
+        quiet(t.plain())
     };
-    l1.push(span(rpad(&name, cols.task), name_style));
+    l1.push(span(rpad(&row_name(row), cols.task), name_style));
     l1.push(span(" ", Style::new()));
     if let Some(p) = cols.project {
         let st = if matches!(row.state, WorkerState::Idle | WorkerState::Unknown) {
             t.dim()
         } else {
-            t.plain()
+            quiet(t.plain())
         };
         l1.push(span(rpad(&wk.project, p), st));
         l1.push(span(" ", Style::new()));
     }
-    l1.extend(pipe_cells(t, row));
-    l1.push(span(" ", Style::new()));
+    if cols.pipe {
+        l1.extend(pipe_cells(t, row));
+        l1.push(span(" ", Style::new()));
+    }
     if let Some(s) = cols.step {
         let parked_late = row
             .stale
@@ -588,7 +695,14 @@ fn roster_row(view: &View, row: &Row, cols: &Cols, selected: bool, w: usize) -> 
         ));
         l1.push(span(" ", Style::new()));
     }
-    l1.extend(pr_cell(t, row, PRCOL));
+    if done {
+        l1.extend(pr_cell(t, row, PRCOL).into_iter().map(|s| {
+            let st = s.style;
+            s.style(st.patch(t.dim()))
+        }));
+    } else {
+        l1.extend(pr_cell(t, row, PRCOL));
+    }
     let age = wk
         .last_event
         .as_ref()
@@ -596,21 +710,20 @@ fn roster_row(view: &View, row: &Row, cols: &Cols, selected: bool, w: usize) -> 
         .map(timefmt::dur)
         .unwrap_or_else(|| "-".into());
     l1.push(span(lpad(&age, AGE), t.dim()));
-    if let Some(k) = cols.kind {
-        l1.push(span(format!("   {}", rpad(&wk.kind, k)), t.dim()));
-    }
     let style = match row.state {
         WorkerState::Captain => t.captain(),
         WorkerState::Stale => t.fg(ratatui::style::Color::Yellow),
         WorkerState::Blocked | WorkerState::Failed => t.fg(ratatui::style::Color::Red),
         _ => t.dim(),
     };
-    // The row's "changed Ns ago" sits at the right edge, so a quiet fleet
-    // still shows when each worker last did something.
+    // A row that has just changed says so at the right edge while the
+    // change is fresh; the AGE column says how long ago it last did
+    // anything after that.
     let key = wk.key();
     let tag = view
         .app
         .changed_ago(&key, view.snap.now)
+        .filter(|a| *a < FRESH_SECS)
         .map(|a| changed_tag(t, a));
     let tag_w = tag.as_ref().map_or(0, |(text, _)| text.width() + 1);
     let mut l2 = vec![span(" ".repeat(PREFIX), Style::new())];
@@ -626,7 +739,7 @@ fn roster_row(view: &View, row: &Row, cols: &Cols, selected: bool, w: usize) -> 
         .iter()
         .filter(|a| a.state(view.snap.now, th) == SubagentState::Running)
         .collect();
-    if !subs.is_empty() {
+    if !subs.is_empty() && !done {
         let count = format!("{}{}/{} ", t.g("\u{21b3}", "+"), running.len(), subs.len());
         let style = if running.is_empty() {
             t.dim()
@@ -635,18 +748,23 @@ fn roster_row(view: &View, row: &Row, cols: &Cols, selected: bool, w: usize) -> 
         };
         l2.push(span(count, style));
     }
+    let text = now_text(row, all, view.snap.now);
+    let with_l2 = text.is_some() || l2.len() > 1 || tag.is_some();
     let note_w = w.saturating_sub(width_of(&l2) + tag_w);
-    l2.push(span(rpad(&now_text(row, view.snap.now), note_w), style));
+    l2.push(span(rpad(&text.unwrap_or_default(), note_w), style));
     if let Some((text, style)) = tag {
         l2.push(span(" ", Style::new()));
         l2.push(span(text, style));
     }
-    let mut out = vec![fit(l1, w), fit(l2, w)];
+    let mut out = vec![fit(l1, w)];
+    if with_l2 {
+        out.push(fit(l2, w));
+    }
     // The open detail lists every subagent, so the running ones are not
     // repeated above it.
     if view.app.expanded.contains(&key) {
         out.extend(drawer(view, row, w));
-    } else {
+    } else if !done {
         let indent = [span(" ".repeat(PREFIX), Style::new())];
         for a in running {
             out.push(subagent_line(view, &indent, a, true, w));
@@ -1125,7 +1243,7 @@ fn roster_blocks(
     let t = &view.theme;
     let row_block = |i: usize| RosterBlock {
         row: Some(i),
-        lines: roster_row(view, &rows[i], cols, Some(i) == sel, w)
+        lines: roster_row(view, &rows[i], all, cols, Some(i) == sel, w)
             .into_iter()
             .map(Content::Line)
             .collect(),
@@ -1143,12 +1261,54 @@ fn roster_blocks(
             format!("  nothing needs you{place} (press f to change the filter)")
         }
     };
+    // Rows `idx` under a heading for each stand they are in: `NEEDS YOU 2`.
+    // A remote machine's second mates lead its section, above the headings.
+    let grouped = |idx: Vec<usize>, out: &mut Vec<RosterBlock>| {
+        let mut last = None;
+        for i in idx.iter().copied() {
+            let r = &rows[i];
+            if machine_of(view.snap, r.worker).is_some() && is_second_mate(r.worker) {
+                out.push(row_block(i));
+                continue;
+            }
+            let st = Stand::of(r.state);
+            if last != Some(st) {
+                last = Some(st);
+                let n = idx
+                    .iter()
+                    .filter(|j| {
+                        let o = &rows[**j];
+                        Stand::of(o.state) == st
+                            && !(machine_of(view.snap, o.worker).is_some()
+                                && is_second_mate(o.worker))
+                    })
+                    .count();
+                let style = match st {
+                    Stand::NeedsYou => t.captain(),
+                    Stand::Working => t.state(WorkerState::Working),
+                    _ => t.dim(),
+                }
+                .add_modifier(ratatui::style::Modifier::BOLD);
+                // The heading scrolls with the group's first row.
+                let mut b = row_block(i);
+                b.lines.insert(
+                    0,
+                    Content::Line(Line::from(span(format!("  {} {n}", st.title()), style))),
+                );
+                out.push(b);
+                continue;
+            }
+            out.push(row_block(i));
+        }
+    };
     let machines = remote_machines(view.snap);
     if machines.is_empty() {
         if rows.is_empty() {
             return vec![note(&filtered("workers in flight", ""))];
         }
-        return (0..rows.len()).map(row_block).collect();
+        let mut out = Vec::new();
+        grouped((0..rows.len()).collect(), &mut out);
+        return out;
     }
     let mut out = Vec::new();
     for m in std::iter::once(None).chain(machines.into_iter().map(Some)) {
@@ -1162,7 +1322,7 @@ fn roster_blocks(
         if mine.is_empty() {
             out.push(note(&filtered("workers", " on this machine")));
         }
-        out.extend(mine.into_iter().map(row_block));
+        grouped(mine, &mut out);
     }
     out
 }
@@ -1239,7 +1399,7 @@ fn roster(view: &View, buf: &mut Buffer, area: Rect, host: &str) {
         top.push(Content::Line(fit(vec![span(shown, t.warn())], w)));
     }
     top.push(Content::Sep);
-    let cols = Cols::for_width(w);
+    let cols = Cols::for_width(w, &rows);
     top.push(Content::Line(cols.header(t)));
 
     let mut bottom: Vec<Content> = Vec::new();
@@ -1305,6 +1465,12 @@ fn roster(view: &View, buf: &mut Buffer, area: Rect, host: &str) {
             body.push(Content::Line(Line::from(span(note, t.dim()))));
         }
     }
+    // Below the wide layout the held calls have no panel of their own: the
+    // rows the workers leave free list them.
+    let held_here = view.app.settings.shown(Panel::Held) && buf.area.width < WIDE;
+    if held_here && view.snap.fleet.is_some() {
+        body.extend(held_lines(view, avail.saturating_sub(body.len()), w));
+    }
     let pad = avail.saturating_sub(body.len());
     let mut content = top;
     content.extend(body);
@@ -1312,6 +1478,62 @@ fn roster(view: &View, buf: &mut Buffer, area: Rect, host: &str) {
     content.extend(bottom);
 
     draw_main(view, buf, area, host, content);
+}
+
+/// The held calls under the workers, in `free` rows: a blank row, a
+/// heading, then the oldest first, as many as fit. Nothing when fewer than
+/// four rows are free, or nothing is held.
+fn held_lines(view: &View, free: usize, w: usize) -> Vec<Content<'static>> {
+    let t = &view.theme;
+    let held: Vec<&BacklogItem> = view
+        .snap
+        .fleet
+        .as_ref()
+        .map(|f| f.held().collect())
+        .unwrap_or_default();
+    if held.is_empty() || free < 4 {
+        return Vec::new();
+    }
+    let style = t.captain().add_modifier(ratatui::style::Modifier::BOLD);
+    let mut out = vec![
+        Content::Line(Line::default()),
+        Content::Line(fit(
+            vec![
+                span(format!("  HELD CALLS {}", held.len()), style),
+                span("  answer these in chat with firstmate", t.dim()),
+            ],
+            w,
+        )),
+    ];
+    let room = free - out.len();
+    let shown = if held.len() > room {
+        room - 1
+    } else {
+        held.len()
+    };
+    for h in held.iter().take(shown) {
+        let age = h
+            .hold_age_days
+            .map(|d| format!("held {d}d"))
+            .unwrap_or_default();
+        let lead = format!("   {} ", t.flag());
+        let room = w.saturating_sub(lead.width() + age.width() + 1);
+        out.push(Content::Line(fit(
+            vec![
+                span(lead, t.captain()),
+                span(rpad(&h.id, room), t.plain()),
+                span(format!(" {age}"), t.dim()),
+            ],
+            w,
+        )));
+    }
+    if shown < held.len() {
+        out.push(Content::Line(Line::from(span(
+            format!("   +{} more", held.len() - shown),
+            t.dim(),
+        ))));
+    }
+    out
 }
 
 /// The main box, which holds the Workers or the Fleet screen: titled with
@@ -2271,7 +2493,8 @@ fn help(view: &View, buf: &mut Buffer, area: Rect) {
     ])));
     lines.push(Content::Sep);
     for text in [
-        "Each row ends with when it changed; a block means just now.".to_string(),
+        "Rows go by where they stand: needs you, working, waiting, done.".to_string(),
+        "A row that just changed says so in a block; AGE is its last status.".to_string(),
         format!(
             "{}1/3: subagents running of all; running ones are listed below.",
             t.g("\u{21b3}", "+")

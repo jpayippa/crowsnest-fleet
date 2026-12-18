@@ -42,3 +42,18 @@ Changes from the original:
   Changed src/ui/mod.rs, src/ui/theme.rs, src/app.rs (machine sections and
   the readings kept for the sparklines), src/config.rs, src/options.rs, the
   render tests and their snapshots, and the README.
+- A tidier Workers board. Within each machine's section the rows are
+  grouped under NEEDS YOU, WORKING, WAITING and DONE headings, a remote
+  machine's second mate leading its section; a row goes by its task's
+  title where firstmate has one, and the task name takes the width the
+  KIND column (removed) and a narrower project column leave; the PIPELINE
+  and STEP columns are one PIPELINE column, shown only while a row has a
+  no-mistakes run (no `not run` or empty strip), which gives up its strip
+  before the task name is cut short; the second line is a short summary, left out
+  when it adds nothing, without a status line's `key=value` fields, and
+  `changed Xs ago` shows only while a change is fresh; a done row is one
+  dim line; a second mate's row counts its workers and its waiting
+  decisions instead of listing decision keys or a worker's PR; and below
+  140 columns the rows the workers leave free list the held calls.
+  Changed src/ui/mod.rs, src/app.rs, the render tests and their
+  snapshots, and the README.

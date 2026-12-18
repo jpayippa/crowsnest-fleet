@@ -1113,7 +1113,7 @@ pub fn all_rows<'a>(snap: &'a Snapshot, th: &Thresholds) -> Vec<Row<'a>> {
     let mut out = Vec::with_capacity(top.len() + remote.len());
     for r in top {
         let id = r.worker.id.clone();
-        let is_parent = r.worker.parent.is_none() && r.worker.kind == "secondmate";
+        let is_parent = is_second_mate(r.worker);
         out.push(r);
         if is_parent {
             let (mine, rest): (Vec<Row>, Vec<Row>) = remote
@@ -1125,17 +1125,63 @@ pub fn all_rows<'a>(snap: &'a Snapshot, th: &Thresholds) -> Vec<Row<'a>> {
     }
     // Workers whose second mate's row is gone still show, last.
     out.extend(remote);
-    // One section per machine, this one first, each in urgency order.
+    // One section per machine, this one first. A remote machine's second
+    // mates lead its section; then each section's rows go by where they
+    // stand, in urgency order within each.
     let machines = remote_machines(snap);
     out.sort_by_cached_key(|r| {
-        machine_of(snap, r.worker).map_or(0, |m| {
+        let machine = machine_of(snap, r.worker).map_or(0, |m| {
             1 + machines
                 .iter()
                 .position(|x| *x == m)
                 .unwrap_or(machines.len())
-        })
+        });
+        let leads = machine > 0 && is_second_mate(r.worker);
+        (machine, !leads, Stand::of(r.state))
     });
     out
+}
+
+/// A second mate's own row, not one of its workers.
+pub fn is_second_mate(w: &Worker) -> bool {
+    w.parent.is_none() && w.kind == "secondmate"
+}
+
+/// Where a row stands, which groups the roster within each machine's
+/// section, in the order shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Stand {
+    /// Asking the captain, blocked, failed or stale.
+    NeedsYou,
+    Working,
+    /// At a gate, paused, idle, or not known.
+    Waiting,
+    Done,
+}
+
+impl Stand {
+    pub fn of(state: WorkerState) -> Stand {
+        match state {
+            WorkerState::Captain
+            | WorkerState::Blocked
+            | WorkerState::Failed
+            | WorkerState::Stale => Stand::NeedsYou,
+            WorkerState::Working => Stand::Working,
+            WorkerState::Gate | WorkerState::Paused | WorkerState::Unknown | WorkerState::Idle => {
+                Stand::Waiting
+            }
+            WorkerState::Done => Stand::Done,
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Stand::NeedsYou => "NEEDS YOU",
+            Stand::Working => "WORKING",
+            Stand::Waiting => "WAITING",
+            Stand::Done => "DONE",
+        }
+    }
 }
 
 /// The machine a worker runs on: `None` for this one, else the SSH alias of
@@ -1441,9 +1487,9 @@ mod tests {
             [
                 "asks",
                 "b-work",
-                "a-done",
                 "idle",
                 "office",
+                "a-done",
                 "office/r-asks",
                 "office/b-work"
             ]
