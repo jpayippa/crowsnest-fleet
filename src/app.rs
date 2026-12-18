@@ -2,11 +2,11 @@
 
 use crate::config::{self, Overrides, Panel, Settings};
 use crate::model::{
-    BacklogItem, BacklogState, CheckState, Fleet, Pipeline, PrChecks, RunnerThresholds,
+    BacklogItem, BacklogState, CheckState, Fleet, Host, Pipeline, PrChecks, RunnerThresholds,
     ScoutReport, Snapshot, Stale, Subagents, Thresholds, Worker, WorkerState, classify,
 };
 use crate::options::{self, Category, Item, RunnerList, Target};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -207,6 +207,40 @@ pub struct App {
     /// The remote second mates whose own fleet had been read at the last
     /// observation: later new rows under them are changes.
     met_remotes: BTreeSet<String>,
+    /// Each machine's recent readings, for its host box's sparklines: this
+    /// machine under `""`, a remote one under its SSH alias.
+    pub trends: BTreeMap<String, Trend>,
+}
+
+/// The most readings a [`Trend`] keeps.
+pub const TREND_LEN: usize = 48;
+
+/// One machine's recent host readings, oldest first, one per read.
+#[derive(Debug, Clone, Default)]
+pub struct Trend {
+    /// When the last reading kept was read.
+    at: Option<i64>,
+    /// The 1-minute load per CPU, in percent.
+    pub load: VecDeque<f64>,
+    /// Memory used, in percent.
+    pub mem: VecDeque<f64>,
+}
+
+impl Trend {
+    /// Keep the reading of `h` made at `at`, once.
+    fn push(&mut self, at: i64, h: &Host) {
+        if self.at == Some(at) {
+            return;
+        }
+        self.at = Some(at);
+        let load = h.load[0] * 100.0 / h.cpus.max(1) as f64;
+        for (q, v) in [(&mut self.load, load), (&mut self.mem, h.mem_used_pct())] {
+            if q.len() == TREND_LEN {
+                q.pop_front();
+            }
+            q.push_back(v);
+        }
+    }
 }
 
 /// A fleet read older than this is overdue, at the default fleet interval.
@@ -258,6 +292,7 @@ impl App {
             changes: BTreeMap::new(),
             seeded: false,
             met_remotes: BTreeSet::new(),
+            trends: BTreeMap::new(),
         };
         app.sync();
         app
@@ -267,6 +302,7 @@ impl App {
     /// snapshot that is about to be drawn, so each change is dated by the
     /// moment it was first on screen.
     pub fn observe(&mut self, snap: &Snapshot) {
+        self.observe_hosts(snap);
         // A failed fleet reading leaves the rows as they were.
         if snap.fleet.is_none() {
             return;
@@ -310,6 +346,26 @@ impl App {
             .filter(|r| r.fleet.is_some())
             .map(|r| r.id.clone())
             .collect();
+    }
+
+    /// Keep each machine's newest host reading for its sparklines, and forget
+    /// the machines no longer watched.
+    fn observe_hosts(&mut self, snap: &Snapshot) {
+        let local = snap.fresh.get("host").and_then(|f| f.ok_at);
+        let readings = std::iter::once((String::new(), snap.host.as_ref(), local)).chain(
+            snap.remote_hosts
+                .iter()
+                .map(|r| (r.alias.clone(), r.host.as_ref(), r.read.ok_at)),
+        );
+        let mut kept = BTreeMap::new();
+        for (name, host, at) in readings {
+            let mut trend = self.trends.remove(&name).unwrap_or_default();
+            if let (Some(h), Some(at)) = (host, at) {
+                trend.push(at, h);
+            }
+            kept.insert(name, trend);
+        }
+        self.trends = kept;
     }
 
     /// Seconds since this worker's row last changed, as of `now`.
@@ -1069,6 +1125,56 @@ pub fn all_rows<'a>(snap: &'a Snapshot, th: &Thresholds) -> Vec<Row<'a>> {
     }
     // Workers whose second mate's row is gone still show, last.
     out.extend(remote);
+    // One section per machine, this one first, each in urgency order.
+    let machines = remote_machines(snap);
+    out.sort_by_cached_key(|r| {
+        machine_of(snap, r.worker).map_or(0, |m| {
+            1 + machines
+                .iter()
+                .position(|x| *x == m)
+                .unwrap_or(machines.len())
+        })
+    });
+    out
+}
+
+/// The machine a worker runs on: `None` for this one, else the SSH alias of
+/// a remote second mate's machine. A remote second mate's own row comes from
+/// this home's fleet without a host; the remote tier's list of them says
+/// which machine it is on.
+pub fn machine_of(snap: &Snapshot, w: &Worker) -> Option<String> {
+    if let Some(h) = &w.host {
+        return Some(h.clone());
+    }
+    if w.parent.is_some() || w.kind != "secondmate" {
+        return None;
+    }
+    snap.remotes
+        .iter()
+        .find(|r| r.id == w.id)
+        .map(|r| r.host.clone())
+}
+
+/// The machines remote second mates run on, in the order the roster's
+/// sections and the host boxes take: the machines read for their health,
+/// then any other a second mate or its workers name.
+pub fn remote_machines(snap: &Snapshot) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let named = snap
+        .remote_hosts
+        .iter()
+        .map(|h| h.alias.as_str())
+        .chain(snap.remotes.iter().map(|r| r.host.as_str()))
+        .chain(
+            snap.fleet
+                .iter()
+                .flat_map(|f| f.workers.iter().filter_map(|w| w.host.as_deref())),
+        );
+    for h in named {
+        if !out.iter().any(|o| o == h) {
+            out.push(h.to_string());
+        }
+    }
     out
 }
 
@@ -1524,10 +1630,17 @@ mod tests {
         assert!(app.quit);
     }
 
+    /// Settings with every panel shown, the runners' too.
+    fn all_shown() -> Settings {
+        let mut s = Settings::default();
+        s.hidden_panels.clear();
+        s
+    }
+
     #[test]
     fn panel_hotkeys_toggle_from_the_dashboard_and_the_menu() {
         let s = snap();
-        let mut app = App::default();
+        let mut app = App::new(all_shown(), Overrides::default());
         app.apply(Action::Panel(Panel::Runners), &s);
         assert!(!app.settings.shown(Panel::Runners));
         app.apply(Action::Options, &s);
@@ -1567,7 +1680,7 @@ mod tests {
         ];
         let mut overrides = Overrides::default();
         overrides.set(Setting::ParkedMinutes, 3);
-        let mut app = App::new(Settings::default(), overrides);
+        let mut app = App::new(all_shown(), overrides);
         assert_eq!(app.thresholds.parked_secs, 180, "the flag is in effect");
         app.apply(Action::Options, &s);
         // Down to runners, and hide it.
@@ -1649,7 +1762,7 @@ mod tests {
         let mut app = App {
             fm_home: Some("/home/crew/firstmate".into()),
             home: Some("/home/crew".into()),
-            ..App::default()
+            ..App::new(all_shown(), Overrides::default())
         };
         runner_menu(&mut app, &s, "add folder");
         assert!(!app.editing());
@@ -1777,7 +1890,7 @@ mod tests {
                 ..Default::default()
             })
             .into();
-        let mut app = App::default();
+        let mut app = App::new(all_shown(), Overrides::default());
         app.apply(Action::Focus, &s);
         assert_eq!(app.focus, Focus::Runners);
         assert_eq!(app.runner.as_deref(), Some("/srv/a"));
@@ -1828,7 +1941,7 @@ mod tests {
                 ..Default::default()
             })
             .into();
-        let mut app = App::default();
+        let mut app = App::new(all_shown(), Overrides::default());
         app.apply(Action::Panel(Panel::Roster), &s);
         assert_eq!(app.focus, Focus::Runners);
         app.apply(Action::Down, &s);

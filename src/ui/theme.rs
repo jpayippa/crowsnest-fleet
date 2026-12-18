@@ -75,7 +75,9 @@ impl Theme {
             WorkerState::Blocked | WorkerState::Failed => self.bad(),
             WorkerState::Stale => self.warn(),
             WorkerState::Gate => self.fg(Color::Blue).add_modifier(Modifier::BOLD),
-            WorkerState::Working | WorkerState::Paused => self.fg(Color::Cyan),
+            WorkerState::Working => self.fg(Color::Cyan),
+            // Waiting on purpose: the working colour, quieter.
+            WorkerState::Paused => self.fg(Color::Cyan).add_modifier(Modifier::DIM),
             WorkerState::Done => self.good(),
             WorkerState::Unknown | WorkerState::Idle => self.dim(),
         }
@@ -185,6 +187,29 @@ impl Theme {
     }
     pub fn bar_empty(&self) -> &'static str {
         self.g("\u{2500}", "-")
+    }
+    /// The last cell of a bar that ends half way through it.
+    pub fn bar_half(&self) -> &'static str {
+        self.g("\u{2578}", "=")
+    }
+    /// A sparkline's eight heights, lowest first.
+    pub fn spark(&self) -> [&'static str; 8] {
+        if self.ascii {
+            ["_", ".", ",", "-", "~", "=", "+", "#"]
+        } else {
+            [
+                "\u{2581}", "\u{2582}", "\u{2583}", "\u{2584}", "\u{2585}", "\u{2586}", "\u{2587}",
+                "\u{2588}",
+            ]
+        }
+    }
+    /// The divider between items on one line: the usage strip's windows.
+    pub fn divider(&self) -> &'static str {
+        self.g("\u{2502}", "|")
+    }
+    /// The mark before a machine's name in the roster's section rules.
+    pub fn machine(&self) -> &'static str {
+        self.g("\u{25a3}", "#")
     }
     /// The tick on a usage bar where its use would be at an even pace.
     pub fn target_glyph(&self) -> &'static str {
