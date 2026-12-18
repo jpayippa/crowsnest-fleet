@@ -12,6 +12,7 @@ pub mod nm;
 pub mod quota;
 pub mod remote;
 pub mod runners;
+pub mod subagents;
 
 use crate::exec::ReadCommand;
 use crate::model::{

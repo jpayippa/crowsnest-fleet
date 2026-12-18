@@ -70,6 +70,7 @@ pub enum Setting {
     StaleMinutes,
     ParkedMinutes,
     WaitGraceMinutes,
+    SubagentRunningMinutes,
     RunnerSilentMinutes,
     RunnerOverdueFactor,
     RunnerPickupMinutes,
@@ -82,10 +83,11 @@ pub enum Setting {
 }
 
 impl Setting {
-    pub const ALL: [Setting; 12] = [
+    pub const ALL: [Setting; 13] = [
         Setting::StaleMinutes,
         Setting::ParkedMinutes,
         Setting::WaitGraceMinutes,
+        Setting::SubagentRunningMinutes,
         Setting::RunnerSilentMinutes,
         Setting::RunnerOverdueFactor,
         Setting::RunnerPickupMinutes,
@@ -113,6 +115,7 @@ impl Setting {
             Setting::StaleMinutes => "stale_minutes",
             Setting::ParkedMinutes => "parked_minutes",
             Setting::WaitGraceMinutes => "wait_grace_minutes",
+            Setting::SubagentRunningMinutes => "subagent_running_minutes",
             Setting::RunnerSilentMinutes => "runner_silent_minutes",
             Setting::RunnerOverdueFactor => "runner_overdue_factor",
             Setting::RunnerPickupMinutes => "runner_pickup_minutes",
@@ -131,6 +134,7 @@ impl Setting {
             Setting::StaleMinutes => "--stale-minutes",
             Setting::ParkedMinutes => "--parked-minutes",
             Setting::WaitGraceMinutes => "--wait-grace-minutes",
+            Setting::SubagentRunningMinutes => "--subagent-running-minutes",
             Setting::RunnerSilentMinutes => "--runner-silent-minutes",
             Setting::RunnerOverdueFactor => "--runner-overdue-factor",
             Setting::RunnerPickupMinutes => "--runner-pickup-minutes",
@@ -162,6 +166,7 @@ impl Setting {
         match self {
             Setting::StaleMinutes | Setting::ParkedMinutes => (1, 1440),
             Setting::WaitGraceMinutes => (0, 1440),
+            Setting::SubagentRunningMinutes => (1, 1440),
             Setting::RunnerSilentMinutes | Setting::RunnerPickupMinutes => (1, 1440),
             Setting::RunnerOverdueFactor => (100, 10_000),
             Setting::RunnerIdleCpuSeconds => (0, 360_000),
@@ -179,6 +184,7 @@ impl Setting {
             Setting::StaleMinutes => &[5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 240, 480],
             Setting::ParkedMinutes => &[1, 2, 3, 5, 10, 15, 20, 30, 45, 60, 120],
             Setting::WaitGraceMinutes => &[0, 1, 2, 5, 10, 15, 30, 60],
+            Setting::SubagentRunningMinutes => &[1, 2, 3, 5, 10, 15, 30, 60],
             Setting::RunnerSilentMinutes => &[2, 3, 5, 10, 15, 20, 30, 60],
             Setting::RunnerOverdueFactor => &[125, 150, 175, 200, 250, 300, 400, 500],
             Setting::RunnerPickupMinutes => &[1, 2, 3, 5, 10, 15, 30, 60],
@@ -221,6 +227,7 @@ impl Setting {
             Setting::StaleMinutes => s.stale_minutes,
             Setting::ParkedMinutes => s.parked_minutes,
             Setting::WaitGraceMinutes => s.wait_grace_minutes,
+            Setting::SubagentRunningMinutes => s.subagent_running_minutes,
             Setting::RunnerSilentMinutes => s.runner_silent_minutes,
             Setting::RunnerOverdueFactor => s.runner_overdue_hundredths,
             Setting::RunnerPickupMinutes => s.runner_pickup_minutes,
@@ -238,6 +245,7 @@ impl Setting {
             Setting::StaleMinutes => s.stale_minutes = v,
             Setting::ParkedMinutes => s.parked_minutes = v,
             Setting::WaitGraceMinutes => s.wait_grace_minutes = v,
+            Setting::SubagentRunningMinutes => s.subagent_running_minutes = v,
             Setting::RunnerSilentMinutes => s.runner_silent_minutes = v,
             Setting::RunnerOverdueFactor => s.runner_overdue_hundredths = v,
             Setting::RunnerPickupMinutes => s.runner_pickup_minutes = v,
@@ -283,9 +291,12 @@ pub struct Settings {
     /// Usage entries to hide: a provider (`copilot`), or one window of it by
     /// quota-axi's window id (`copilot/premium_interactions`).
     pub hidden_usage: BTreeSet<String>,
+    /// Draw each usage bar's target: where its use would be at an even pace.
+    pub usage_target: bool,
     pub stale_minutes: u64,
     pub parked_minutes: u64,
     pub wait_grace_minutes: u64,
+    pub subagent_running_minutes: u64,
     pub runner_silent_minutes: u64,
     /// The runner overdue factor, in hundredths.
     pub runner_overdue_hundredths: u64,
@@ -310,9 +321,11 @@ impl Default for Settings {
             // there to show with its key or the options menu.
             hidden_panels: BTreeSet::from([Panel::Runners]),
             hidden_usage: BTreeSet::new(),
+            usage_target: true,
             stale_minutes: 30,
             parked_minutes: (Thresholds::DEFAULT_PARKED_SECS / 60) as u64,
             wait_grace_minutes: (Thresholds::DEFAULT_WAIT_GRACE_SECS / 60) as u64,
+            subagent_running_minutes: (Thresholds::DEFAULT_SUBAGENT_RUNNING_SECS / 60) as u64,
             runner_silent_minutes: (runner.silent_secs / 60) as u64,
             runner_overdue_hundredths: (runner.overdue_factor * 100.0).round() as u64,
             runner_pickup_minutes: (runner.pickup_secs / 60) as u64,
@@ -333,6 +346,7 @@ impl Settings {
             stale_secs: self.stale_minutes as i64 * 60,
             parked_secs: self.parked_minutes as i64 * 60,
             wait_grace_secs: self.wait_grace_minutes as i64 * 60,
+            subagent_running_secs: self.subagent_running_minutes as i64 * 60,
         }
     }
 
@@ -543,10 +557,8 @@ pub fn parse(text: &str) -> Loaded {
             }
             "usage" => {
                 for (key, item) in table.iter() {
-                    if key != "hidden" {
-                        problems.push(unknown(name, key));
-                    } else {
-                        names(item, "usage.hidden", problems, |e, problems| {
+                    match key {
+                        "hidden" => names(item, "usage.hidden", problems, |e, problems| {
                             if valid_usage_entry(&e) {
                                 s.hidden_usage.insert(e);
                             } else {
@@ -554,7 +566,12 @@ pub fn parse(text: &str) -> Loaded {
                                     "usage.hidden: \"{e}\" is not a provider or provider/window"
                                 ));
                             }
-                        });
+                        }),
+                        "target" => match item.as_bool() {
+                            Some(b) => s.usage_target = b,
+                            None => problems.push("usage.target must be true or false".into()),
+                        },
+                        _ => problems.push(unknown(name, key)),
                     }
                 }
             }
@@ -764,6 +781,9 @@ pub fn render(
             "hidden",
             names(&mut after.hidden_usage.iter().map(String::as_str)),
         );
+    }
+    if all || before.usage_target != after.usage_target {
+        set(&mut doc, "usage", "target", Value::from(after.usage_target));
     }
     for setting in Setting::ALL {
         if !all && setting.get(before) == setting.get(after) {
@@ -979,6 +999,7 @@ mod tests {
         s.wait_grace_minutes = 0;
         s.fleet_seconds = 120;
         s.ascii = true;
+        s.usage_target = false;
         save(&path, &Settings::default(), &s).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("hidden = [\"runners\", \"held\"]"), "{text}");
@@ -1122,6 +1143,22 @@ accent = \"cyan\"
         let bad = parse("[usage]\nhidden = [\"copilot/\", \"\", \"claude/five_hour\"]\n");
         assert_eq!(bad.problems.len(), 2);
         assert!(bad.settings.usage_hidden("claude", "five_hour"));
+    }
+
+    #[test]
+    fn the_usage_target_is_on_unless_the_file_turns_it_off() {
+        assert!(Settings::default().usage_target);
+        let off = parse("[usage]\ntarget = false\n");
+        assert_eq!(off.problems, Vec::<String>::new());
+        assert!(!off.settings.usage_target);
+        let bad = parse("[usage]\ntarget = \"no\"\n");
+        assert_eq!(bad.problems, ["usage.target must be true or false"]);
+        assert!(bad.settings.usage_target, "a bad value keeps the default");
+        let d = Settings::default();
+        assert!(render(None, &d, &d).unwrap().contains("target = true\n"));
+        let text = render(Some("[usage]\nhidden = [] # mine\n"), &d, &off.settings).unwrap();
+        assert_eq!(text, "[usage]\nhidden = [] # mine\ntarget = false\n");
+        assert_eq!(parse(&text).settings, off.settings);
     }
 
     #[test]

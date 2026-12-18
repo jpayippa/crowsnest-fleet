@@ -1,6 +1,6 @@
 # Crowsnest and firstmate upstream
 
-> This repository is a privately kept, modified copy of [friesentius/crowsnest](https://github.com/friesentius/crowsnest) (see [NOTICE](../NOTICE)); what follows is the original project's note about firstmate upstream.
+> This repository is a privately kept, modified copy of [friesentius/crowsnest](https://github.com/friesentius/crowsnest), currently based on its 0.2.0 release (see [NOTICE](../NOTICE)); what follows is the original project's note about firstmate upstream.
 > The remote second mate reads added here also use only documented contracts: the registry as `fm-fleet-snapshot.v1` reports it, `bin/fm-on.sh`, and read-only `ssh`.
 
 Crowsnest lives in its own repository for now.
@@ -23,6 +23,8 @@ Crowsnest is a renderer, so it is the missing render half of #5499, and the natu
   The fleet comes from `bin/fm-fleet-snapshot.sh --json`, and crowsnest refuses any schema other than `fm-fleet-snapshot.v1` with a clear error.
   It never reads `state/*.meta`, status logs or library internals.
   It reads no firstmate file directly: the fleet is refreshed on its own interval (or on demand with `r`), with no file-change trigger.
+  One exception, outside firstmate: the subagents a Claude worker starts are read from Claude Code's own session files (`<claude projects root>/<worktree slug>/<session>/subagents/agent-*.meta.json` and the tail of each `agent-*.jsonl`), because no firstmate contract carries them yet.
+  That source only reads, never deserializes prompt or output text, and is the first thing to drop when a contract field (below) exists.
 - **No hard-coded home.**
   The firstmate home comes from `--fm-home` or `FM_HOME`, and nothing in the code names a machine, user, project or account.
   Runner directories and disks are discovered or configured.
@@ -40,7 +42,8 @@ Crowsnest is a renderer, so it is the missing render half of #5499, and the natu
 
 1. A small opt-in launcher, for example `bin/fm-crowsnest.sh`, that runs an installed `crowsnest` with `FM_HOME` set and prints install instructions when it is missing, plus a docs page.
    Firstmate already relies on external binaries it does not vendor (no-mistakes, quota-axi, lavish-axi), so this follows an existing pattern.
-2. Contract additions to `fm-fleet-snapshot.sh` that also help bearings: a backend-neutral per-task activity field (so "stale" no longer has to be inferred) and a structured `wait_until` (crowsnest currently parses `until <ISO>` from the status note).
+2. Contract additions to `fm-fleet-snapshot.sh` that also help bearings: a backend-neutral per-task activity field (so "stale" no longer has to be inferred), a structured `wait_until` (crowsnest currently parses `until <ISO>` from the status note), and a per-task `subagents` field (each subagent's id, depth, description, type, model, start, last write, finished flag and token count), filled by whichever harness can report it.
+   The last is the long-term contract for subagents: it would replace crowsnest's direct read of Claude's session files and work for every harness, not only Claude.
 3. If #5562 lands, crowsnest reads `fm-flow-snapshot.v1` instead of calling `no-mistakes axi status` per worktree, and becomes that PR's renderer.
 
 Firstmate's shell helpers are plain bash, so vendoring Rust source into `bin/` is not a realistic shape.

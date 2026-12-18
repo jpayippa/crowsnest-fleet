@@ -11,10 +11,15 @@
           "label": "session",
           "kind": "session",
           "resetsAt": "2026-11-19T15:20:00.628777+00:00",
+          "windowSeconds": 18000,
           "percentRemaining": 59,
           "pace": {
             "status": "behind",
+            "timeRemainingPercent": 13.0438,
+            "elapsedPercent": 86.9562,
             "reservePercentPoints": 45.9562,
+            "cycleBasis": "window_seconds",
+            "cycleSeconds": 18000,
             "burnMultiple": 0.4715,
             "projectedExhaustedAt": "2026-11-19T17:37:09.000Z",
             "projectionConfidence": "established"
@@ -25,10 +30,15 @@
           "label": "week",
           "kind": "weekly",
           "resetsAt": "2026-11-21T02:00:00.628797+00:00",
+          "windowSeconds": 604800,
           "percentRemaining": 65,
           "pace": {
             "status": "behind",
+            "timeRemainingPercent": 21.0231,
+            "elapsedPercent": 78.9769,
             "reservePercentPoints": 43.9769,
+            "cycleBasis": "window_seconds",
+            "cycleSeconds": 604800,
             "burnMultiple": 0.4432,
             "projectedExhaustedAt": "2026-11-22T06:11:43.000Z",
             "projectionConfidence": "established"
@@ -39,10 +49,15 @@
           "label": "Fable week",
           "kind": "model",
           "resetsAt": "2026-11-21T01:59:59.628964+00:00",
+          "windowSeconds": 604800,
           "percentRemaining": 89,
           "pace": {
             "status": "behind",
+            "timeRemainingPercent": 21.023,
+            "elapsedPercent": 78.977,
             "reservePercentPoints": 67.977,
+            "cycleBasis": "window_seconds",
+            "cycleSeconds": 604800,
             "burnMultiple": 0.1393,
             "projectedExhaustedAt": "2026-11-27T22:05:12.000Z",
             "projectionConfidence": "established"

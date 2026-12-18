@@ -2,7 +2,7 @@
 source: tests/render.rs
 expression: "draw(&s, &app, w, h).backend()"
 ---
-"╭ ¹crowsnest firstmate @ deckhand ────────────────────────────────────────── 14:27:06 ↻ read 40s ago · changed 12m ago ╮"
+"╭ ¹crowsnest · Workers firstmate @ deckhand ──────────────────────────────── 14:27:06 ↻ read 40s ago · changed 12m ago ╮"
 "│  ? 1 asking you    ✗ 1 blocked   ◆ 1 at gate   ◐ 5 working   ✓ 0 done   ○ 5 idle   ⚑ 8 held calls (oldest 8d)        │"
 "├──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤"
 "│   STATE      TASK                         PROJECT        PIPELINE  STEP            PR · CI          AGE   KIND       │"
@@ -50,5 +50,5 @@ expression: "draw(&s, &app, w, h).backend()"
 "│ psi  mem 0.4%  cpu 6.1%    ││ psi  mem 0.1%  cpu 3.5%    ││                            ││                            │"
 "╰────────────────────────────╯╰────────────────────────────╯╰────────────────────────────╯╰────────────────────────────╯"
 " ⁴USAGE copilot premium inter… ━━━━━━ 100% ↻Tue 00:00  completions ╸───── 9% ↻Tue 00:00  chat ────── 0% ↻Tue 00:00      "
-"        claude session ━━╸─── 41% ↻15:20  week ━━──── 35% ↻Sat 02:00  Fable week ╸───── 11% ↻Sat 01:59                  "
-" ↑↓  select  ⏎  detail  f  filter  o  options  1-5  panels  ?  help  q  quit           nm 9s gh 25s quota 2m remote 20s "
+"        claude session ━━╸──│ 41% ↻15:20  week ━━──│─ 35% ↻Sat 02:00  Fable week ╸───│─ 11% ↻Sat 01:59                  "
+" ↑↓  select  ⏎  detail  s  fleet  f  filter  o  options  ?  help  q  quit              nm 9s gh 25s quota 2m remote 20s "

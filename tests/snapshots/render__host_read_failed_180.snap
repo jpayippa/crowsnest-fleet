@@ -2,7 +2,7 @@
 source: tests/render.rs
 expression: "draw(&s, &app_for(&s), 180, 44).backend()"
 ---
-"╭ ¹crowsnest firstmate @ deckhand ──────────────────────────────────────────────────── 14:27:06 ↻ read 40s ago · changed 47s ago ╮╭ ²RUNNERS ✓ all moving ──────────────── queue 1 ╮"
+"╭ ¹crowsnest · Workers firstmate @ deckhand ────────────────────────────────────────── 14:27:06 ↻ read 40s ago · changed 47s ago ╮╭ ²RUNNERS ✓ all moving ──────────────── queue 1 ╮"
 "│  ? 1 asking you    ◐ 3 working   ✓ 0 done   ○ 2 idle   ⚑ 8 held calls (oldest 8d)                                              ││ ◐ pantry    ✓ moving · online        ↺2  q1 6m │"
 "├────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤│   ◐ Unit + e2e tests #122   8m ━━──────── ~40m │"
 "│   STATE      TASK                             PROJECT        PIPELINE  STEP            PR · CI          AGE   KIND             ││     step 4/9 setup-node 8m · out 1s ago        │"
@@ -44,5 +44,5 @@ expression: "draw(&s, &app_for(&s), 180, 44).backend()"
 "│ next pantry-release-0-4-0 - Next: pantry release 0 4 0                                                                         ││                                                │"
 "╰────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯"
 " ⁴USAGE copilot premium interactions ━━━━━━━━ 100% ↻Tue 00:00  completions ╸─────── 9% ↻Tue 00:00  chat ──────── 0% ↻Tue 00:00                                                      "
-"        claude session ━━━╸──── 41% ↻15:20  week ━━━───── 35% ↻Sat 02:00  Fable week ━─────── 11% ↻Sat 01:59                                                                        "
-" ↑↓  select  ⏎  detail  tab  runners  f  filter  r  refresh  p  pause  o  options  1-5  panels  ?  help  q  quit                                       host ! nm 9s gh 25s quota 2m "
+"        claude session ━━━╸──│─ 41% ↻15:20  week ━━━───│─ 35% ↻Sat 02:00  Fable week ━─────│─ 11% ↻Sat 01:59                                                                        "
+" ↑↓  select  ⏎  detail  tab  runners  s  fleet  f  filter  r  refresh  p  pause  o  options  1-5  panels  ?  help  q  quit                             host ! nm 9s gh 25s quota 2m "

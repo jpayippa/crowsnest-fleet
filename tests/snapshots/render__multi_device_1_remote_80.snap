@@ -2,7 +2,7 @@
 source: tests/render.rs
 expression: "draw(&s, &app, w, h).backend()"
 ---
-"╭ ¹crowsnest firstmate @ deckhand ────────────────────── 14:27:06 ↻ 40s · Δ12m ╮"
+"╭ ¹crowsnest · Workers firstmate @ deckhand ──────────── 14:27:06 ↻ 40s · Δ12m ╮"
 "│  ? 1 asking you   ◆ 1 at gate  ◐ 4 working  ○ 3 idle  ⚑ 8 held calls         │"
 "├──────────────────────────────────────────────────────────────────────────────┤"
 "│   STATE      TASK             PIPELINE  STEP            PR · CI          AGE │"
@@ -50,5 +50,5 @@ expression: "draw(&s, &app, w, h).backend()"
 "│ psi  mem 0.4%  cpu 6.1%              ││ psi  mem 0.1%  cpu 3.5%              │"
 "╰──────────────────────────────────────╯╰──────────────────────────────────────╯"
 " ⁴USAGE copilot premium i… ━━━━━ 100%  completio… ╸──── 9%  chat ───── 0%       "
-"        claude session ━━─── 41%  week ━━─── 35%  Fable week ╸──── 11%          "
+"        claude session ━━──│ 41%  week ━━─│─ 35%  Fable week ╸──│─ 11%          "
 " ↑↓  select  ⏎  detail  ?  help  q  quit       nm 9s gh 25s quota 2m remote 20s "

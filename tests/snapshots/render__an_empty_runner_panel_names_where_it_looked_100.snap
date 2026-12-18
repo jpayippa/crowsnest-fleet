@@ -2,7 +2,7 @@
 source: tests/render.rs
 expression: "draw(&s, &crew_app(&s), 100, 34).backend()"
 ---
-"╭ ¹crowsnest firstmate @ deckhand ────────────────────── 14:27:06 ↻ read 40s ago · changed 47s ago ╮"
+"╭ ¹crowsnest · Workers firstmate @ deckhand ──────────── 14:27:06 ↻ read 40s ago · changed 47s ago ╮"
 "│  ? 1 asking you    ◐ 3 working   ✓ 0 done   ○ 2 idle   ⚑ 8 held calls (oldest 8d)                │"
 "├──────────────────────────────────────────────────────────────────────────────────────────────────┤"
 "│   STATE      TASK                  PROJECT        PIPELINE  STEP            PR · CI          AGE │"
@@ -34,5 +34,5 @@ expression: "draw(&s, &crew_app(&s), 100, 34).backend()"
 "│ o > runners to change                          ││ psi  mem 0.4%  cpu 6.1%                        │"
 "╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯"
 " ⁴USAGE copilot premium i… ━━━━━ 100%  completio… ╸──── 9%  chat ───── 0%                           "
-"        claude session ━━─── 41%  week ━━─── 35%  Fable week ╸──── 11%                              "
-" ↑↓  select  ⏎  detail  tab  runners  o  options  ?  help  q  quit            nm 9s gh 25s quota 2m "
+"        claude session ━━──│ 41%  week ━━─│─ 35%  Fable week ╸──│─ 11%                              "
+" ↑↓  select  ⏎  detail  tab  runners  s  fleet  ?  help  q  quit              nm 9s gh 25s quota 2m "

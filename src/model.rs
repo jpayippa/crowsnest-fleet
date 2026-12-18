@@ -120,24 +120,129 @@ impl Worker {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct HeldCall {
+/// Where a backlog item stands. Rows firstmate could not structure, or in a
+/// state crowsnest does not know, are left out when the snapshot is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BacklogState {
+    InFlight,
+    Queued,
+    Done,
+}
+
+/// One item of firstmate's backlog, as the fleet snapshot gives it.
+#[derive(Debug, Clone, Serialize)]
+pub struct BacklogItem {
     pub id: String,
     pub title: String,
-    pub age_days: Option<i64>,
+    pub state: BacklogState,
+    pub kind: Option<String>,
+    /// The repository it is for (the record's `repo`).
+    pub project: Option<String>,
+    /// It waits on a call from the captain.
+    pub captain_actionable: bool,
+    pub hold_kind: Option<String>,
+    pub hold_reason: Option<String>,
+    pub hold_until: Option<String>,
+    pub hold_age_days: Option<i64>,
+    pub blocked_reason: Option<String>,
+    /// The ids of the items it waits for that are not done.
+    pub blockers: Vec<String>,
+    pub pr_url: Option<String>,
+    pub report_path: Option<String>,
+    /// The item's body lines.
+    pub notes: Vec<String>,
+    pub links: Vec<String>,
+    pub since: Option<String>,
+    /// How and when it finished: `reported 2026-12-17`.
+    pub completed: Option<String>,
+}
+
+/// A finished scout's report, waiting for the captain to read it.
+#[derive(Debug, Clone, Serialize)]
+pub struct ScoutReport {
+    pub id: String,
+    pub path: PathBuf,
+    pub project: String,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Fleet {
     pub generated: Option<i64>,
     pub workers: Vec<Worker>,
-    /// Backlog rows waiting on the captain (`captain_actionable`).
-    pub held: Vec<HeldCall>,
-    /// The first queued backlog row that is not a captain call.
-    pub next: Option<HeldCall>,
+    /// The backlog in firstmate's order: in flight, queued (held ones
+    /// included) and the done items it keeps.
+    pub backlog: Vec<BacklogItem>,
+    /// Reports of scouts that are still live tasks.
+    pub reports: Vec<ScoutReport>,
     /// The remote second mates the home's registry (`data/secondmates.md`)
     /// names, as the snapshot reports them.
     pub remote_secondmates: Vec<RemoteSecondmate>,
+}
+
+impl Fleet {
+    /// Backlog items waiting on the captain.
+    pub fn held(&self) -> impl Iterator<Item = &BacklogItem> {
+        self.backlog.iter().filter(|b| b.captain_actionable)
+    }
+
+    /// The first queued item that is not held for the captain.
+    pub fn next(&self) -> Option<&BacklogItem> {
+        self.backlog
+            .iter()
+            .find(|b| b.state == BacklogState::Queued && b.hold_kind.as_deref() != Some("captain"))
+    }
+}
+
+/// One subagent of a worker: an agent the worker started inside its own
+/// harness session. Facts read from the harness; whether it runs is decided
+/// at render time from the running threshold, so a change in the options
+/// menu applies at once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Subagent {
+    pub id: String,
+    /// 1 for one the worker started itself, 2 for one a subagent started.
+    pub depth: u32,
+    pub description: String,
+    pub agent_type: String,
+    pub model: Option<String>,
+    /// Unix time of its transcript's first line.
+    pub started_at: Option<i64>,
+    /// Unix time its transcript was last written.
+    pub written_at: i64,
+    /// The harness marked it finished.
+    pub finished: bool,
+    /// Tokens of its last model call: input, cache and output.
+    pub tokens: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubagentState {
+    Running,
+    Finished,
+}
+
+impl Subagent {
+    /// Running while not marked finished and written within `running_secs`.
+    pub fn state(&self, now: i64, running_secs: i64) -> SubagentState {
+        if !self.finished && now - self.written_at <= running_secs {
+            SubagentState::Running
+        } else {
+            SubagentState::Finished
+        }
+    }
+}
+
+/// What crowsnest knows of one worker's subagents.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case", tag = "kind", content = "subagents")]
+pub enum Subagents {
+    /// The worker's harness has no subagent reader (e.g. codex).
+    Unavailable,
+    /// In tree order: each one followed by those it started, siblings by
+    /// start time. Indent by depth.
+    Read(Vec<Subagent>),
 }
 
 /// A second mate whose home and workers live on another machine, reached
@@ -713,6 +818,10 @@ pub struct QuotaWindow {
     /// When quota-axi projects the window runs out, for a window that is
     /// `short`.
     pub runs_out_at: Option<i64>,
+    /// How much of the window's time had passed when quota-axi read it, 0 to
+    /// 100 (its `pace.elapsedPercent`): the percent used at an even pace,
+    /// drawn as the bar's target. None when quota-axi does not give it.
+    pub elapsed_pct: Option<f64>,
 }
 
 /// GitHub's counters for one budget of the `gh` login, from the headers of
@@ -890,6 +999,8 @@ pub struct Snapshot {
     pub history: BTreeMap<String, RepoHistory>,
     pub host: Option<Host>,
     pub quota: Vec<QuotaWindow>,
+    /// Each worker's subagents, keyed by worker id.
+    pub subagents: BTreeMap<String, Subagents>,
     pub fresh: BTreeMap<String, Freshness>,
     /// GitHub's rate-limit budgets as last seen.
     pub gh_budget: GhBudget,
@@ -909,17 +1020,22 @@ pub struct Thresholds {
     pub parked_secs: i64,
     /// How long after a declared wait ends before the worker is flagged.
     pub wait_grace_secs: i64,
+    /// An unfinished subagent whose transcript was written this recently
+    /// is running.
+    pub subagent_running_secs: i64,
 }
 
 impl Thresholds {
     pub const DEFAULT_PARKED_SECS: i64 = 10 * 60;
     pub const DEFAULT_WAIT_GRACE_SECS: i64 = 5 * 60;
+    pub const DEFAULT_SUBAGENT_RUNNING_SECS: i64 = 2 * 60;
 
     pub fn new(stale_secs: i64) -> Self {
         Thresholds {
             stale_secs,
             parked_secs: Self::DEFAULT_PARKED_SECS,
             wait_grace_secs: Self::DEFAULT_WAIT_GRACE_SECS,
+            subagent_running_secs: Self::DEFAULT_SUBAGENT_RUNNING_SECS,
         }
     }
 }
