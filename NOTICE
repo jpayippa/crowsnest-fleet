@@ -1,0 +1,25 @@
+crowsnest (modified)
+
+This is a modified version of crowsnest by Tyler Friesen:
+https://github.com/friesentius/crowsnest
+
+The original is Copyright (c) 2026 The crowsnest contributors and is
+licensed under either of the Apache License, Version 2.0 (LICENSE-APACHE)
+or the MIT license (LICENSE-MIT), at your option. Those license files are
+kept unchanged, and this modified version is offered under the same terms.
+It is kept in a private repository and is not part of the upstream project;
+report problems with it here, not upstream.
+
+Changes from the original:
+
+- Remote second mates. For every remote second mate the watched firstmate
+  home's registry names (host:, root: and home: in data/secondmates.md, as
+  the fleet snapshot reports it), crowsnest reads that second mate's own
+  fleet through the home's bin/fm-on.sh <id> fm-fleet-snapshot.sh --json and
+  shows its workers under its row in the roster, and reads its machine's
+  health with one read-only `ssh -o BatchMode=yes <alias>` command and shows
+  it in a second host box labelled with the SSH alias. Agent usage stays
+  local. Added src/sources/remote.rs and the remote read commands in
+  src/exec.rs, a "remote" collector tier, the --remote-interval and
+  --no-remote options and the refresh.remote_seconds setting, the footer's
+  `remote` age and `remote !` marker, and tests and documentation for them.
