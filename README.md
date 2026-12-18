@@ -107,14 +107,16 @@ The Fleet screen takes the workers' place (and the held calls' box, whose items 
 │  RECENTLY DONE 2                                                                                 │
 │   more below                                                                                     │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-╭ ²RUNNERS ✓ moving ──────── q1 ╮╭ ³HOST ─────────────────────────╮╭ ⁴USAGE ───────────────────────╮
-│ ◐ pantry   ✓ moving 8m/40m ↺2 ││ load 3.42 2.95 2.71  16 cpu    ││ copilot premium … ━━━━━━ 100% │
-│   └ Lint wait 6m → 14:58      ││ mem  ━━━━━━──  72% 9.0G avail  ││ claude session    ━━───│  41% │
-│ ○ bookshop idle               ││ swap ━━──────  25% 6.0G free   ││ claude week       ━━──│─  35% │
-│                               ││ disk / 61%  /home 78%          ││ claude Fable week ━───│─  11% │
-│                               ││ psi  mem 0.4%  cpu 6.1%        ││ +2 more windows               │
-╰───────────────────────────────╯╰────────────────────────────────╯╰───────────────────────────────╯
- ↑↓  project  tab  backlog  s  workers  o  options  ?  help  q  quit          nm 9s gh 25s quota 2m 
+╭ ²RUNNERS ✓ moving ───────────────────────── q1 ╮╭ ³HOST deckhand ────────────────────────────────╮
+│ ◐ pantry   ✓ moving 8m/40m                  ↺2 ││ load ·············▄ 3.42 2.95 2.71  16 cpu     │
+│   └ Lint wait 6m → 14:58                       ││ mem  ━━━━━━━━━━────  72% 9.0G avail            │
+│ ○ bookshop idle                                ││ swap ━━━╸──────────  25% 6.0G free             │
+│                                                ││ disk / 61%  /home 78%                          │
+│                                                ││ psi  mem 0.4%  cpu 6.1%                        │
+╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯
+ ⁴USAGE copilot premium i… ━━━━━ 100%  completio… ╸──── 9%  chat ───── 0%
+        claude session ━━──│ 41%  week ━━─│─ 35%  Fable week ╸──│─ 11%
+ ↑↓  project  tab  backlog  s  workers  o  options  ?  help  q  quit          nm 9s gh 25s quota 2m
 ```
 
 The table on top counts, for each project, its live workers, its queued items, its held ones and the done ones firstmate keeps; the first row is every project.
