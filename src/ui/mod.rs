@@ -637,6 +637,8 @@ fn now_text(row: &Row, all: &[Row], now: i64) -> Option<String> {
             }
             match note {
                 Some(n) if !matches!(row.state, WorkerState::Idle | WorkerState::Unknown) => n,
+                // A second mate's child has no notes; its detail is what it is doing.
+                _ if w.parent.is_some() => w.detail.clone(),
                 // Working with nothing said: the state word says it.
                 _ if row.state == WorkerState::Working => return None,
                 _ => w.detail.clone(),

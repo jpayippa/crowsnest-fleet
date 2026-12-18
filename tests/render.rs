@@ -3762,6 +3762,31 @@ fn a_local_second_mates_worker_carries_its_id() {
     assert_eq!(text.matches("Fix login").count(), 2, "{text}");
 }
 
+/// A local second mate's worker has no status log; what it is doing comes
+/// only from the second mate's summary, so its row still says it.
+#[test]
+fn a_local_second_mates_worker_says_what_it_is_doing() {
+    utc();
+    let mut s = board();
+    s.fleet.as_mut().unwrap().workers.push(Worker {
+        id: "fix-login".into(),
+        kind: "ship".into(),
+        project: "shop".into(),
+        title: Some("Fix login".into()),
+        fm_state: "working".into(),
+        source: "status-log".into(),
+        detail: "rewriting the session check".into(),
+        parent: Some("millwork".into()),
+        ..Default::default()
+    });
+    let text = draw_light(&s, &default_app_for(&s), 180, 60);
+    let next = text
+        .lines()
+        .nth(line_of(&text, "millwork/Fix login") + 1)
+        .unwrap();
+    assert!(next.contains("rewriting the session check"), "{text}");
+}
+
 fn at_line<'a>(text: &'a str, needle: &str) -> &'a str {
     text.lines().nth(line_of(text, needle)).unwrap()
 }
