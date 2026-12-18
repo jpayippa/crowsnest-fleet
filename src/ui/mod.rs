@@ -495,17 +495,37 @@ fn decisions(n: usize) -> String {
     format!("{n} decision{} waiting", if n == 1 { "" } else { "s" })
 }
 
+/// What firstmate adds to a second mate's state about its own health
+/// (` - pane gone`, `, summary 8d old`), or nothing.
+fn second_mate_health(detail: &str) -> &str {
+    [" - pane gone", ", summary "]
+        .into_iter()
+        .filter_map(|m| detail.find(m))
+        .min()
+        .map_or("", |i| &detail[i..])
+}
+
 /// A second mate's own line: how many workers it runs and where they
-/// stand, and how many of its decisions wait for the captain.
+/// stand, and how many of its decisions wait for the captain. A stale,
+/// blocked or failed second mate says why instead of counting.
 fn second_mate_text(row: &Row, all: &[Row]) -> String {
+    let health = second_mate_health(&row.worker.detail);
+    let broken = match row.state {
+        WorkerState::Stale => row.stale.as_ref().map(|s| format!("{}{health}", s.reason)),
+        WorkerState::Blocked | WorkerState::Failed => Some(row.worker.detail.clone()),
+        _ => None,
+    }
+    .filter(|t| !t.trim().is_empty());
     let id = row.worker.id.as_str();
     let mine: Vec<&Row> = all
         .iter()
         .filter(|r| r.worker.parent.as_deref() == Some(id))
         .collect();
     let mut parts = Vec::new();
-    if mine.is_empty() {
-        parts.push("no workers".to_string());
+    if let Some(why) = broken {
+        parts.push(why);
+    } else if mine.is_empty() {
+        parts.push(format!("no workers{health}"));
     } else {
         let by: Vec<String> = [Stand::NeedsYou, Stand::Working, Stand::Waiting, Stand::Done]
             .into_iter()
@@ -515,7 +535,7 @@ fn second_mate_text(row: &Row, all: &[Row]) -> String {
             })
             .collect();
         parts.push(format!(
-            "{} worker{}: {}",
+            "{} worker{}: {}{health}",
             mine.len(),
             if mine.len() == 1 { "" } else { "s" },
             by.join(", ")
@@ -628,15 +648,20 @@ fn changed_tag(t: &Theme, ago: i64) -> (String, Style) {
 }
 
 /// The name a row goes by: the task's title where firstmate has one, else
-/// its id.
+/// its id. A worker of a second mate on this machine carries the second
+/// mate's id, since its section does not say whose it is.
 fn row_name(row: &Row) -> String {
-    row.worker
+    let w = row.worker;
+    let name = w
         .title
         .as_deref()
         .map(str::trim)
         .filter(|t| !t.is_empty())
-        .unwrap_or(&row.worker.id)
-        .to_string()
+        .unwrap_or(&w.id);
+    match &w.parent {
+        Some(p) if w.host.is_none() => format!("{p}/{name}"),
+        _ => name.to_string(),
+    }
 }
 
 fn roster_row(
@@ -1465,12 +1490,6 @@ fn roster(view: &View, buf: &mut Buffer, area: Rect, host: &str) {
             body.push(Content::Line(Line::from(span(note, t.dim()))));
         }
     }
-    // Below the wide layout the held calls have no panel of their own: the
-    // rows the workers leave free list them.
-    let held_here = view.app.settings.shown(Panel::Held) && buf.area.width < WIDE;
-    if held_here && view.snap.fleet.is_some() {
-        body.extend(held_lines(view, avail.saturating_sub(body.len()), w));
-    }
     let pad = avail.saturating_sub(body.len());
     let mut content = top;
     content.extend(body);
@@ -1478,62 +1497,6 @@ fn roster(view: &View, buf: &mut Buffer, area: Rect, host: &str) {
     content.extend(bottom);
 
     draw_main(view, buf, area, host, content);
-}
-
-/// The held calls under the workers, in `free` rows: a blank row, a
-/// heading, then the oldest first, as many as fit. Nothing when fewer than
-/// four rows are free, or nothing is held.
-fn held_lines(view: &View, free: usize, w: usize) -> Vec<Content<'static>> {
-    let t = &view.theme;
-    let held: Vec<&BacklogItem> = view
-        .snap
-        .fleet
-        .as_ref()
-        .map(|f| f.held().collect())
-        .unwrap_or_default();
-    if held.is_empty() || free < 4 {
-        return Vec::new();
-    }
-    let style = t.captain().add_modifier(ratatui::style::Modifier::BOLD);
-    let mut out = vec![
-        Content::Line(Line::default()),
-        Content::Line(fit(
-            vec![
-                span(format!("  HELD CALLS {}", held.len()), style),
-                span("  answer these in chat with firstmate", t.dim()),
-            ],
-            w,
-        )),
-    ];
-    let room = free - out.len();
-    let shown = if held.len() > room {
-        room - 1
-    } else {
-        held.len()
-    };
-    for h in held.iter().take(shown) {
-        let age = h
-            .hold_age_days
-            .map(|d| format!("held {d}d"))
-            .unwrap_or_default();
-        let lead = format!("   {} ", t.flag());
-        let room = w.saturating_sub(lead.width() + age.width() + 1);
-        out.push(Content::Line(fit(
-            vec![
-                span(lead, t.captain()),
-                span(rpad(&h.id, room), t.plain()),
-                span(format!(" {age}"), t.dim()),
-            ],
-            w,
-        )));
-    }
-    if shown < held.len() {
-        out.push(Content::Line(Line::from(span(
-            format!("   +{} more", held.len() - shown),
-            t.dim(),
-        ))));
-    }
-    out
 }
 
 /// The main box, which holds the Workers or the Fleet screen: titled with

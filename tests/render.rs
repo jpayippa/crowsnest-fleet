@@ -3679,6 +3679,66 @@ fn a_second_mate_shows_its_workers_and_decisions_not_a_childs_pr() {
     }
 }
 
+#[test]
+fn a_second_mate_keeps_its_health_and_says_why_when_broken() {
+    utc();
+    let mut s = board();
+    let text = draw_light(&s, &default_app_for(&s), 80, 60);
+    let next = |text: &str, name: &str| {
+        text.lines()
+            .nth(line_of(text, name) + 1)
+            .unwrap()
+            .to_string()
+    };
+    // A dead pane and an old summary are not hidden behind the count.
+    assert!(
+        next(&text, " millwork ").contains("no workers - pane gone"),
+        "{text}"
+    );
+    assert!(
+        next(&text, " timesheet ").contains("no workers - pane gone, summary 8d old"),
+        "{text}"
+    );
+    // Blocked, it says why instead of counting.
+    let mill = s
+        .fleet
+        .as_mut()
+        .unwrap()
+        .workers
+        .iter_mut()
+        .find(|w| w.id == "millwork")
+        .unwrap();
+    mill.fm_state = "blocked".into();
+    mill.detail = "waiting on the deploy key - pane gone".into();
+    let text = draw_light(&s, &default_app_for(&s), 80, 60);
+    let line = next(&text, " millwork ");
+    assert!(
+        line.contains("waiting on the deploy key - pane gone"),
+        "{text}"
+    );
+    assert!(!line.contains("no workers"), "{text}");
+}
+
+#[test]
+fn a_local_second_mates_worker_carries_its_id() {
+    utc();
+    let mut s = board();
+    let now = s.now;
+    let fleet = s.fleet.as_mut().unwrap();
+    for (parent, host) in [("millwork", None), ("office", Some("fm-office"))] {
+        let mut w = worker("fix-login", "shop", "working", "on it", 30, now);
+        w.title = Some("Fix login".into());
+        w.parent = Some(parent.into());
+        w.host = host.map(Into::into);
+        fleet.workers.push(w);
+    }
+    let text = draw_light(&s, &default_app_for(&s), 180, 60);
+    assert!(text.contains("millwork/Fix login"), "{text}");
+    // A remote one is named by its machine's section.
+    assert!(!text.contains("office/Fix login"), "{text}");
+    assert_eq!(text.matches("Fix login").count(), 2, "{text}");
+}
+
 fn at_line<'a>(text: &'a str, needle: &str) -> &'a str {
     text.lines().nth(line_of(text, needle)).unwrap()
 }
@@ -3741,25 +3801,6 @@ fn a_quiet_working_row_has_no_second_line() {
     let next = text.lines().nth(line_of(&text, "quiet-one") + 1).unwrap();
     assert!(!next.contains("working"), "{next}\n{text}");
     assert!(!text.contains("(agent busy)"), "{text}");
-}
-
-#[test]
-fn held_calls_fill_the_rows_the_workers_leave_below_the_wide_layout() {
-    utc();
-    let s = board();
-    let narrow = draw_light(&s, &default_app_for(&s), 80, 60);
-    assert!(narrow.contains("HELD CALLS 8"), "{narrow}");
-    assert!(narrow.contains("webshop-shop-price-ids-2"), "{narrow}");
-    // Wide, they have their own panel; hidden, they are not shown.
-    let wide = draw_light(&s, &default_app_for(&s), 180, 60);
-    assert_eq!(wide.matches("HELD CALLS").count(), 1, "{wide}");
-    assert!(wide.contains("\u{2075}HELD CALLS"), "{wide}");
-    let app = with_settings(&s, hide(&[Panel::Held], &[]), Overrides::default(), None);
-    let hidden = draw_light(&s, &app, 80, 60);
-    assert!(!hidden.contains("HELD CALLS"), "{hidden}");
-    // With little room, none.
-    let short = draw_light(&s, &default_app_for(&s), 80, 30);
-    assert!(!short.contains("HELD CALLS"), "{short}");
 }
 
 #[test]

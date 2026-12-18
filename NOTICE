@@ -53,7 +53,9 @@ Changes from the original:
   when it adds nothing, without a status line's `key=value` fields, and
   `changed Xs ago` shows only while a change is fresh; a done row is one
   dim line; a second mate's row counts its workers and its waiting
-  decisions instead of listing decision keys or a worker's PR; and below
-  140 columns the rows the workers leave free list the held calls.
+  decisions instead of listing decision keys or a worker's PR, keeping
+  its pane and summary health, and says why when it is stale, blocked or
+  failed; and a worker of a second mate on this machine keeps the second
+  mate's id before its name.
   Changed src/ui/mod.rs, src/app.rs, the render tests and their
   snapshots, and the README.

@@ -26,9 +26,9 @@ It is written in Rust with [ratatui](https://ratatui.rs), and it is a single bin
 │              no-mistakes fix round, waiting until 14:36                      │
 │   WAITING 2                                                                  │
 │   ○ IDLE     millwork                                   -                  - │
-│              no workers                                                      │
+│              no workers - pane gone                                          │
 │   ○ IDLE     timesheet                                  -                 9d │
-│              no workers                                                      │
+│              no workers - pane gone, summary 8d old                          │
 ├─ ▣ fm-office · 3 workers ────────────────────────────────────────────────────┤
 │   ~ UNKNOWN  office                                     -                  - │
 │              2 workers: 1 working, 1 waiting                                 │
@@ -39,15 +39,6 @@ It is written in Rust with [ratatui](https://ratatui.rs), and it is a single bin
 │   ◆ GATE     app-reschedule-fix                         #122 ◐ 3/4       20m │
 │              validating the reschedule fix                                   │
 │                                                                              │
-│   HELD CALLS 8  answer these in chat with firstmate                          │
-│    ⚑ webshop-shop-price-ids-2                                        held 8d │
-│    ⚑ webshop-release-dev-to-main                                     held 5d │
-│    ⚑ webshop-vps-shared-deploy                                       held 4d │
-│    ⚑ bookshop-vps-shared-deploy                                      held 4d │
-│    ⚑ pantry-storage-r2                                               held 4d │
-│    ⚑ brand-direction-later                                           held 3d │
-│    ⚑ notes-macros-later                                              held 1d │
-│    ⚑ pantry-sitemap-cache                                            held 1d │
 ├──────────────────────────────────────────────────────────────────────────────┤
 │ next pantry-release-0-4-0 - Next: pantry release 0 4 0                       │
 ╰──────────────────────────────────────────────────────────────────────────────╯
@@ -63,13 +54,12 @@ It is written in Rust with [ratatui](https://ratatui.rs), and it is a single bin
 
 That is an 80-column pane watching this machine and one remote second mate's.
 Rows are grouped by where they stand, under a heading with how many: NEEDS YOU (asking you, blocked, failed or stale), WORKING, WAITING (at a gate, paused, idle or not known), then DONE, most urgent first in each; the arrows move down the board in that order.
-A row goes by its task's title where firstmate has one, else its id, and the task name takes the width the other columns leave.
+A row goes by its task's title where firstmate has one, else its id, and the task name takes the width the other columns leave; a worker of a second mate on this machine is named after it too (`millwork/` before its name).
 The PIPELINE column, a strip of the run's steps and the step it is on, is there only while a row has a no-mistakes run, and a row without one leaves it empty; when the task name would get fewer than 28 columns it gives up the strip first, then the project column goes, then the step where a strip can take its place.
 The second line is a short plain summary: why it needs you, what its run or its last status line says (without the `key=value` fields a status line may end with), or nothing when the first line says it all, as for a working agent that has said nothing yet.
 A done row is one dim line at the bottom of its section, its PR in the PR column.
 A row that changes while you watch says `changed 0s ago` at the end of its second line for 10 seconds; the AGE column says how long ago its last status line was.
-When remote second mates run on other machines, the roster has one section per machine, this one first and titled with its name, then each remote machine under its SSH alias, each listing only that machine's work (a section with nothing to show says so in a line). A remote machine's second mate leads its section, and its second line counts its workers by where they stand and how many of its decisions wait for you (`3 workers: 1 working, 1 waiting, 1 done · 2 decisions waiting`); it shows no PR, since any PR is one of its workers'.
-Below 140 columns, rows the workers leave free list the held calls, oldest first, as the HELD CALLS panel does at 140 columns or more.
+When remote second mates run on other machines, the roster has one section per machine, this one first and titled with its name, then each remote machine under its SSH alias, each listing only that machine's work (a section with nothing to show says so in a line). A remote machine's second mate leads its section, and its second line counts its workers by where they stand and how many of its decisions wait for you (`3 workers: 1 working, 1 waiting, 1 done · 2 decisions waiting`), after them what is wrong with it, if anything (`no workers - pane gone, summary 8d old`), or, when it is stale, blocked or failed, why instead of the count; it shows no PR, since any PR is one of its workers'.
 Below it each machine has a HOST box: side by side while they fit, and wrapping onto more rows as machines are added (with the usage panel beside them, four machines make two rows of two at 80 and at 120 columns). A box shows the 1-minute load with a sparkline of its recent readings, gauges for memory and swap (and, in a wide box, a sparkline of memory too), disk use and pressure.
 The USAGE panel beside them shows how much of each window is used (quota-axi reports what is left, crowsnest flips it), most-used first, with the reset time beside it where there is room. Usage is shared by every machine, so there is one panel.
 A `│` tick on each bar (`|` with `--ascii`), in a colour of its own, marks the target: the use an even pace would have reached by now, which is how much of the window's time has passed (92% of the way through the week, a tick at 92%). Fill past the tick is ahead of pace, fill short of it is behind. The bar's own colour still follows how much is used, and a window quota-axi reports no elapsed share for (its `pace.elapsedPercent`; Copilot's monthly ones, when it does not know their cycle) has no tick. Turn the tick off under usage in the options menu.
@@ -427,12 +417,12 @@ The watched home's own roster has one row for it; crowsnest also reads what it i
 │   ~ UNKNOWN  garage                                         2nd mate                            -                  - │
 │              no workers                                                                                              │
 │                                                                                                                      │
-│   HELD CALLS 8  answer these in chat with firstmate                                                                  │
-│    ⚑ webshop-shop-price-ids-2                                                                                held 8d │
-│    ⚑ webshop-release-dev-to-main                                                                             held 5d │
-│    ⚑ webshop-vps-shared-deploy                                                                               held 4d │
-│    ⚑ bookshop-vps-shared-deploy                                                                              held 4d │
-│    +4 more                                                                                                           │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
+│                                                                                                                      │
 ├──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┤
 │ next pantry-release-0-4-0 - Next: pantry release 0 4 0                                                               │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
