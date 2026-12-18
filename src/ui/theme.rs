@@ -75,7 +75,9 @@ impl Theme {
             WorkerState::Blocked | WorkerState::Failed => self.bad(),
             WorkerState::Stale => self.warn(),
             WorkerState::Gate => self.fg(Color::Blue).add_modifier(Modifier::BOLD),
-            WorkerState::Working | WorkerState::Paused => self.fg(Color::Cyan),
+            WorkerState::Working => self.fg(Color::Cyan),
+            // Waiting on purpose: the working colour, quieter.
+            WorkerState::Paused => self.fg(Color::Cyan).add_modifier(Modifier::DIM),
             WorkerState::Done => self.good(),
             WorkerState::Unknown | WorkerState::Idle => self.dim(),
         }

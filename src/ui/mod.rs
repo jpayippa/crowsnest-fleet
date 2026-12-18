@@ -1,9 +1,12 @@
 //! Rendering. The Roster layout: one two-line row per worker, most urgent
-//! first, an inline drawer on Enter, and runner, host and usage panels. Below
-//! 140 columns the panels sit under the roster; from 140 columns they move
-//! to a right-hand column and the held captain calls get their own panel.
-//! Each panel can be hidden, and the rest take its room; the options menu is
-//! drawn over the middle of the screen.
+//! first, in one section per machine when remote second mates run on others,
+//! with an inline drawer on Enter; one host box per machine, tiled so they
+//! wrap onto more rows as machines are added; and a usage strip along the
+//! bottom edge. Below 140 columns the host boxes (and the runner panel, which
+//! is hidden by default) sit under the roster; from 140 columns they move to
+//! a right-hand column and the held captain calls get their own panel. Each
+//! panel can be hidden, and the rest take its room; the options menu is drawn
+//! over the middle of the screen.
 
 mod menu;
 pub mod runners;
@@ -2113,6 +2116,7 @@ fn help(view: &View, buf: &mut Buffer, area: Rect) {
     for text in [
         "Each row ends with when it changed; a block means just now.",
         "The header: when the fleet was last read, and last changed.",
+        "One roster section and host box per machine; load sparklines.",
     ] {
         lines.push(Content::Line(Line::from(span(text, t.dim()))));
     }

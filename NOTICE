@@ -23,3 +23,15 @@ Changes from the original:
   src/exec.rs, a "remote" collector tier, the --remote-interval and
   --no-remote options and the refresh.remote_seconds setting, the footer's
   `remote` age and `remote !` marker, and tests and documentation for them.
+- Multi-machine layout and refreshed graphics. The roster is split into
+  one section per machine (this one first, then each remote second mate's
+  machine under its SSH alias), each listing only that machine's work; the
+  host boxes, one per machine, tile side by side and wrap onto more rows as
+  machines are added; usage is a one- or two-row strip along the bottom
+  edge instead of a box, grouped by provider; the runner panel is hidden by
+  default (`panels.hidden` now defaults to `["runners"]`, and a hidden
+  default is not listed in the footer); gauges fill to the half cell, and
+  the host boxes draw sparklines of recent load and, with room, memory.
+  Changed src/ui/mod.rs, src/ui/theme.rs, src/app.rs (machine sections and
+  the readings kept for the sparklines), src/config.rs, src/options.rs, the
+  render tests and their snapshots, and the README.

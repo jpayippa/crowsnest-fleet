@@ -1,7 +1,7 @@
 # crowsnest
 
 > **This is a modified version of [crowsnest](https://github.com/friesentius/crowsnest) by Tyler Friesen**, kept in a private repository and licensed, like the original, under MIT OR Apache-2.0.
-> What was changed is listed in [NOTICE](NOTICE); the main change is that remote second mates' workers and machines are shown (see [Remote second mates](#remote-second-mates)).
+> What was changed is listed in [NOTICE](NOTICE); the main changes are that remote second mates' workers and machines are shown (see [Remote second mates](#remote-second-mates)), and a layout made for watching several machines in a narrow pane: a roster section and a host box per machine, and usage as a strip along the bottom.
 > The install instructions below are upstream's.
 
 A read-only terminal dashboard for a [firstmate](https://github.com/kunchenguid/firstmate) fleet.
@@ -9,60 +9,67 @@ Run it in a pane beside firstmate to see, at a glance, every crewmate, its no-mi
 It is written in Rust with [ratatui](https://ratatui.rs), and it is a single binary.
 
 ```text
-╭ ¹crowsnest firstmate @ deckhand ────────────────────── 14:27:06 ↻ read 40s ago · changed 47s ago ╮
-│  ? 1 asking you    ! 2 stale   ◆ 1 at gate   ◐ 4 working   ✓ 0 done   ○ 2 idle   ⚑ 8 held calls  │
-├──────────────────────────────────────────────────────────────────────────────────────────────────┤
-│   STATE      TASK                  PROJECT        PIPELINE  STEP            PR · CI          AGE │
-│ ▸ ? CAPTAIN  fleet-tui-dashboard   crowsnest      ········· not run         -                47s │
-│              needs you (layout-pick): promoted to ship; building crowsnest v1 (… changed 47s ago │
-│   ! STALE    bs-p1c-type-pairing   bookshop       ✓✓◆······ parked 1h17m    -              1h20m │
-│              parked at review gate for 1h17m, waiting on the worker; last: pa… changed 1h17m ago │
-│   ! STALE    pantry-nav-refresh    pantry                                   -                25m │
-│              declared wait ended 25m ago; last: waiting for runner capacity bef… changed 25m ago │
-│   ◆ GATE     bs-p1d-footer-links   bookshop       ✓✓◆······ parked 4m       #1234 ✓ 12/12  2h20m │
-│              nm review gate: findings 2 awaiting, parked 4m                       changed 4m ago │
-│   ◐ WORKING  pantry-tour-followups pantry         ✓✓✓✓✓✓✓✓◐ ci 35m          #122 ◐ 3/4       41m │
-│              nm ci round 2: CI checks running, waiting for results... (34m ago)  changed 35m ago │
-│   ◐ WORKING  bs-p1a-parity-copy    bookshop       ✓✓✓◐····· test 4m         -                 6m │
-│              nm test starting: claude producing output (6s ago)                   changed 4m ago │
-│   ◐ WORKING  bs-p1b-headers-hero   bookshop       ········· not run         -                 2m │
-│              no-mistakes fix round, waiting until 14:36                           changed 2m ago │
-│   ◐ WORKING  pantry-rss-feed       pantry         ✓✓✓✓◐···· document 1h05m  -                 1m │
-│              nm document starting: claude producing output (6s ago)               changed 1m ago │
-│   ○ IDLE     millwork              2nd mate                                 -                  - │
-│              no active child work - pane gone                                                    │
-│   ○ IDLE     timesheet             2nd mate                                 -                 9d │
-│              no active child work - pane gone, summary 8d old                     changed 9d ago │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-├──────────────────────────────────────────────────────────────────────────────────────────────────┤
-│ next pantry-release-0-4-0 - Next: pantry release 0 4 0                                           │
-╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-╭ ²RUNNERS ✓ moving ──────── q1 ╮╭ ³HOST ─────────────────────────╮╭ ⁴USAGE ───────────────────────╮
-│ ◐ pantry   ✓ moving 8m/40m    ││ load 3.42 2.95 2.71  16 cpu    ││ copilot premium … ━━━━━━ 100% │
-│   └ Lint wait 6m → 14:58      ││ mem  ━━━━━━──  72% 9.0G avail  ││ claude session    ━━────  41% │
-│ ○ bookshop idle               ││ swap ━━──────  25% 6.0G free   ││ claude week       ━━────  35% │
-│                               ││ disk / 61%  /home 78%          ││ claude Fable week ━─────  11% │
-│                               ││ psi  mem 0.4%  cpu 6.1%        ││ +2 more windows               │
-╰───────────────────────────────╯╰────────────────────────────────╯╰───────────────────────────────╯
- ↑↓  select  ⏎  detail  tab  runners  o  options  ?  help  q  quit            nm 9s gh 25s quota 2m 
+╭ ¹crowsnest firstmate @ deckhand ────────────────────── 14:27:06 ↻ 40s · Δ12m ╮
+│  ? 1 asking you   ◆ 1 at gate  ◐ 4 working  ○ 3 idle  ⚑ 8 held calls         │
+├──────────────────────────────────────────────────────────────────────────────┤
+│   STATE      TASK             PIPELINE  STEP            PR · CI          AGE │
+├─ ▣ deckhand (this machine) · 6 workers ──────────────────────────────────────┤
+│ ▸ ? CAPTAIN  fleet-tui-dashb… ········· not run         -                47s │
+│              needs you (layout-pick): promoted to ship; bui… changed 12m ago │
+│   ◐ WORKING  pantry-tour-fol… ✓✓✓✓✓✓✓✓◐ ci 35m          #122 ◐ 3/4       41m │
+│              nm ci round 2: CI checks running, waiting for … changed 41m ago │
+│   ◐ WORKING  bs-p1a-parity-c… ✓✓✓◐····· test 4m         -                 6m │
+│              nm test starting: claude producing output (6s … changed 12m ago │
+│   ◐ WORKING  bs-p1b-headers-… ········· not run         -                 2m │
+│              no-mistakes fix round, waiting until 14:36      changed 12m ago │
+│   ○ IDLE     millwork                                   -                  - │
+│              no active child work - pane gone                                │
+│   ○ IDLE     timesheet                                  -                 9d │
+│              no active child work - pane gone, summary 8d old changed 9d ago │
+├─ ▣ fm-office · 3 workers ────────────────────────────────────────────────────┤
+│   ~ UNKNOWN  office                                     -                  - │
+│              remote endpoint liveness not collected by fleet snapshot        │
+│   ◆ GATE     office/app-resc…           nm parked       #122 ◐ 3/4       20m │
+│              validating the reschedule fix                   changed 20m ago │
+│   ◐ WORKING  office/glpi-aud…           scout           -                 4m │
+│              reading the audit log schema (agent busy)       changed 12m ago │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+│                                                                              │
+├──────────────────────────────────────────────────────────────────────────────┤
+│ next pantry-release-0-4-0 - Next: pantry release 0 4 0                       │
+╰──────────────────────────────────────────────────────────────────────────────╯
+╭ ³HOST deckhand ──────────────────────╮╭ HOST fm-office ─────────────── ↻ 20s ╮
+│ load ·▂▂▂▃▄▄▃▂▂▃▄▄▄ 3.42  16 cpu     ││ load ·▄▃▃▂▂▂▃▃▃▃▂▂▃ 1.25 0.98  8 cpu │
+│ mem  ━━━━━━━━━━────  72% 9.0G avail  ││ mem  ━━━━━╸────────  38% 19.5G avail │
+│ swap ━━━╸──────────  25% 6.0G free   ││ swap ╸─────────────   5% 7.6G free   │
+│ disk / 61%  /home 78%                ││ disk / 40%  /srv 75%                 │
+│ psi  mem 0.4%  cpu 6.1%              ││ psi  mem 0.1%  cpu 3.5%              │
+╰──────────────────────────────────────╯╰──────────────────────────────────────╯
+ ⁴USAGE copilot premium i… ━━━━━ 100%  completio… ╸──── 9%  chat ───── 0%
+        claude session ━━─── 41%  week ━━─── 35%  Fable week ╸──── 11%
+ ↑↓  select  ⏎  detail  ?  help  q  quit       nm 9s gh 25s quota 2m remote 20s
 ```
 
+That is an 80-column pane watching this machine and one remote second mate's.
 Workers that need you sort to the top and stand out.
-The USAGE panel shows how much of each window is used (quota-axi reports what is left, crowsnest flips it), most-used first, with the reset time beside it.
+When remote second mates run on other machines, the roster has one section per machine, this one first and titled with its name, then each remote machine under its SSH alias, each listing only that machine's work, most urgent first (a section with nothing to show says so in a line); the arrows move through all of them.
+Below it each machine has a HOST box: side by side while they fit, and wrapping onto more rows as machines are added (four machines make two rows of two at 80 columns, and one row at 120). A box shows the 1-minute load with a sparkline of its recent readings, gauges for memory and swap (and, in a wide box, a sparkline of memory too), disk use and pressure.
+The USAGE strip along the bottom shows how much of each window is used (quota-axi reports what is left, crowsnest flips it), each provider's windows together after its name, the most-used provider first, with the reset time beside each where there is room; it takes one or two rows and gives up reset times, then gauges, before it drops a window. Usage is shared by every machine, so there is one strip.
 A window being spent faster than its clock runs (quota-axi's pace `ahead`) will run out before it resets: its percentage turns yellow and gets a `▲`, and where there is room the reset time is replaced by when quota-axi projects it runs out (`86%▲  out Fri 12:18`). Percentages are reported whole, so while less than 20% of a window is used the projection is too coarse for minutes and is shown to the hour (`4%▲  out ~Fri 12:00`). A window early in its time, whose projection quota-axi calls `early`, is not flagged. Windows on or under pace look as usual.
 Press Enter on a row to open its detail: every pipeline step with its duration, each PR check, the last status line, and the worktree.
-Press Tab to move to the runner panel, pick a runner with the arrows, and press Enter for its detail (see [Runners](#runners)).
-At 140 columns or more the panels move to a right-hand column, and the held captain calls get their own box.
+The RUNNERS panel is hidden by default, since most fleets have no self-hosted runners; press `2` to show it (it then takes the first tile beside the host boxes). Press Tab to move to the runner panel, pick a runner with the arrows, and press Enter for its detail (see [Runners](#runners)).
+At 140 columns or more the host boxes move to a right-hand column, two to a row once there is more than one machine, and the held captain calls get their own box.
 The small number before each panel's title is its key: press `1` to `5` to hide or show that panel, and the others take its room.
 Press `o` for the options menu, where you can also hide single usage providers or windows and change the thresholds and refresh intervals (see [Settings](#settings)).
 
@@ -206,8 +213,8 @@ units = { "~/ci/actions-runner-app" = "actions-runner-app.service" }  # runner f
 
 | Key | Default | What it does |
 | --- | --- | --- |
-| `panels.hidden` | `[]` | Panels to hide: `roster`, `runners`, `host`, `usage`, `held`. The others take their room; with the roster hidden, the panels fill the screen. |
-| `usage.hidden` | `[]` | Usage entries to hide: a whole provider (`copilot`), or one window as `provider/window-id` (`copilot/premium_interactions`), using quota-axi's provider names and window ids. The USAGE title counts what is hidden. |
+| `panels.hidden` | `["runners"]` | Panels to hide: `roster`, `runners`, `host`, `usage`, `held`. The others take their room; with the roster hidden, the panels fill the screen. The list names every hidden panel, so `hidden = []` shows the runner panel too. |
+| `usage.hidden` | `[]` | Usage entries to hide: a whole provider (`copilot`), or one window as `provider/window-id` (`copilot/premium_interactions`), using quota-axi's provider names and window ids. The usage strip ends with how many are hidden (`+2 hidden`). |
 | `thresholds.stale_minutes` | 30 | As `--stale-minutes`, 1 to 1440. |
 | `thresholds.parked_minutes` | 10 | As `--parked-minutes`, 1 to 1440. |
 | `thresholds.wait_grace_minutes` | 5 | As `--wait-grace-minutes`, 0 to 1440. |
@@ -248,7 +255,7 @@ Saving rewrites only the entries whose setting you changed, so your comments, an
 | `~ UNKNOWN` | Firstmate cannot tell, for example because the worker's pane is gone. |
 | `○ IDLE` | Nothing in flight, for example a secondmate with no active child work. |
 
-Rows sort in that order, so whatever needs you is always first.
+Rows sort in that order, so whatever needs you is always first (within each machine's section, when there are several).
 The terminal title shows how many workers are asking for you, for example `crowsnest (1)`.
 
 A parked gate is the quiet kind of stall: no-mistakes reports the run as `running` while it waits for its agent, and nothing else moves.
@@ -259,7 +266,7 @@ A worker whose declared wait has passed is flagged the same way, except while it
 
 ## Runners
 
-The RUNNERS panel has one lane per self-hosted runner, and its title answers "is a runner stuck?" at a glance: `✗ 1 stalled` (or `✗ 1 down`, `✗ 1 not picking up`, and `✗ 2 stuck` when different runners are in different trouble), `▲ 1 slow`, `✓ all moving`, or nothing while every runner is idle.
+The RUNNERS panel is hidden until you show it (`2`, or `panels.hidden` without `runners`). It has one lane per self-hosted runner, and its title answers "is a runner stuck?" at a glance: `✗ 1 stalled` (or `✗ 1 down`, `✗ 1 not picking up`, and `✗ 2 stuck` when different runners are in different trouble), `▲ 1 slow`, `✓ all moving`, or nothing while every runner is idle.
 
 ```text
 ╭ RUNNERS ✗ 1 stalled ────────────────── queue 1 ╮
@@ -335,28 +342,37 @@ A second mate can live on another machine: its registry entry in the home's `dat
 The watched home's own roster has one row for it; crowsnest also reads what it is running and how its machine is doing.
 
 ```text
-│ ▸ ? CAPTAIN  office                           2nd mate                                 -                 7m   secondmate │
-│   ◆ GATE     office/app-reschedule-fix        app                      nm parked       #122 ◐ 3/4       20m   ship       │
-│              validating the reschedule fix                                                               changed 20m ago │
-│   ◐ WORKING  office/glpi-audit                glpi                     scout           -                 4m   scout      │
-╭ ³HOST deckhand ────────────────────────────────╮
-│ load 3.42 2.95 2.71  16 cpu                    │
-│ ...                                            │
-╰────────────────────────────────────────────────╯
-╭ HOST fm-office ───────────────────────── ↻ 20s ╮
-│ load 1.25 0.98 0.71  8 cpu                     │
-│ mem  ━━━━━━──────────  38% 19.5G avail         │
-│ swap ━───────────────   5% 7.6G free           │
-│ disk / 40%  /srv 75%                           │
-│ psi  mem 0.1%  cpu 3.5%                        │
-╰────────────────────────────────────────────────╯
+├─ ▣ fm-office · 3 workers ────────────────────────────────────────────────────────────────────────────────────────────┤
+│   ~ UNKNOWN  office                       2nd mate                                 -                  -   secondmate │
+│              remote endpoint liveness not collected by fleet snapshot                                                │
+│   ◆ GATE     office/app-reschedule-fix    app                      nm parked       #122 ◐ 3/4       20m   ship       │
+│              validating the reschedule fix                                                           changed 20m ago │
+│   ◐ WORKING  office/glpi-audit            glpi                     scout           -                 4m   scout      │
+│              reading the audit log schema (agent busy)                                               changed 12m ago │
+├─ ▣ build-lab-01 · 3 workers ─────────────────────────────────────────────────────────────────────────────────────────┤
+│   ~ UNKNOWN  lab                          2nd mate                                 -                  -   secondmate │
+│              remote endpoint liveness not collected by fleet snapshot                                                │
+│   ✗ BLOCKED  lab/lab-flaky-retry          lab                                      -                15m   ship       │
+│              needs a token                                                                           changed 15m ago │
+│   ◐ WORKING  lab/lab-nightly-soak         lab                                      -                 1m   ship       │
+│              soak run 3 of 5                                                                         changed 12m ago │
+├─ ▣ fm-garage · 1 worker ─────────────────────────────────────────────────────────────────────────────────────────────┤
+│   ~ UNKNOWN  garage                       2nd mate                                 -                  -   secondmate │
+│              remote endpoint liveness not collected by fleet snapshot                                                │
+╭ ³HOST deckhand ────────────╮╭ HOST fm-office ───── ↻ 20s ╮╭ HOST build-lab-01 ── ↻ 35s ╮╭ HOST fm-garage ───── ↻ 35s ╮
+│ load ▂▃▄▄▄ 3.42  16 cpu    ││ load ▃▃▂▂▃ 1.25  8 cpu     ││ load ▄▃▃▂▄ 2.85  12 cpu    ││ load ▁▁▁▁▁ 0.12  4 cpu     │
+│ mem  ━━━╸─  72% 9.0G avail ││ mem  ━━───  38% 19.5G      ││ mem  ━━━━╸  91% 6.0G avail ││ mem  ━━━━━  98% 1.0G avail │
+│ swap ━╸───  25% 6.0G free  ││ swap ─────   5% 7.6G free  ││ disk / 88%                 ││ disk / 22%                 │
+│ disk / 61%  /home 78%      ││ disk / 40%  /srv 75%       ││                            ││                            │
+│ psi  mem 0.4%  cpu 6.1%    ││ psi  mem 0.1%  cpu 3.5%    ││                            ││                            │
+╰────────────────────────────╯╰────────────────────────────╯╰────────────────────────────╯╰────────────────────────────╯
 ```
 
-- **Its workers** are read from its own home with `bin/fm-on.sh <id> fm-fleet-snapshot.sh --json`, the watched home's documented route to a remote second mate, and shown right under its row as `<id>/<task>`, most urgent first among them, with the same state, PR and age columns as local rows. What its summary listed as active children is replaced by them.
+- **Its workers** are read from its own home with `bin/fm-on.sh <id> fm-fleet-snapshot.sh --json`, the watched home's documented route to a remote second mate, and shown right under its row as `<id>/<task>` in its machine's section of the roster, most urgent first among them, with the same state, PR and age columns as local rows. What its summary listed as active children is replaced by them.
   A remote worker's pipeline runs on its own machine, so crowsnest does not read its steps: the PIPELINE strip is empty and STEP shows what that home's firstmate reads of it (`nm working`, `nm parked`, `nm done`). Its PR's checks are read here like any other's.
   A remote worker that home reads as working from its run step is not marked stale however old its last status line is, as a local worker with a live run is not. A remote parked gate stays a GATE row: how long it has been parked is not read here, so it never turns STALE for waiting too long.
-- **Its machine** gets its own host box, labelled with the SSH alias, from one `ssh -o BatchMode=yes <alias>` read of `/proc/loadavg`, `/proc/meminfo`, `/proc/pressure/{memory,cpu}`, `nproc` and `df -P -k` of `/` and the second mate's home and code root (a path with a space, quote or other shell character is left out of `df`, not the box). The local box is then titled with this machine's name. Second mates on one machine share its box. The box's title says how old its reading is.
-- **Usage** is shared between the machines, so the USAGE panel stays this machine's and is never read remotely.
+- **Its machine** gets a section of the roster, under a rule with the SSH alias and how many workers it runs (`! last read failed` when its last read did), holding the second mate's own row and its workers, and its own host box, labelled with the SSH alias, from one `ssh -o BatchMode=yes <alias>` read of `/proc/loadavg`, `/proc/meminfo`, `/proc/pressure/{memory,cpu}`, `nproc` and `df -P -k` of `/` and the second mate's home and code root (a path with a space, quote or other shell character is left out of `df`, not the box). Second mates on one machine share its section and its box. The box's title says how old its reading is; a name too long to fit beside it drops the `HOST` word before it is cut.
+- **Usage** is shared between the machines, so the usage strip stays this machine's and is never read remotely.
 
 Everything comes from the registry: crowsnest names no host, address, path or project. It takes the registry as the fleet snapshot reports it (`secondmate_current.registry`), so a second mate added or removed shows up on the next fleet read; an entry whose id, alias or paths are not ones `fm-on.sh` would accept is left out.
 
@@ -376,6 +392,7 @@ A quiet fleet should look up to date, not frozen:
   For a row crowsnest has only just met, that is its last status line, the start of its pipeline's active step, or the moment its gate parked, whichever is latest.
   A row that changes while you watch is drawn as a block of reverse video for 10 seconds, then settles.
 - The AGE column and every step time keep counting between reads instead of freezing at the last one.
+- Each host box's load sparkline gains a cell with every reading of that machine (every few seconds here, every remote interval for a remote one); cells not read yet since crowsnest started are dots.
 
 ## Where the data comes from
 
