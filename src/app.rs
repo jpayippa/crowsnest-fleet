@@ -1659,7 +1659,8 @@ mod tests {
         app.apply(Action::Toggle, &s);
         assert!(!app.expanded.contains("b-work"));
         app.apply(Action::Bottom, &s);
-        assert_eq!(app.selected.as_deref(), Some("idle"));
+        // DONE rows sit last, below the WAITING idle one.
+        assert_eq!(app.selected.as_deref(), Some("a-done"));
         app.apply(Action::Filter, &s);
         assert_eq!(visible_rows(&s, &app).len(), 2);
         app.apply(Action::Filter, &s);
