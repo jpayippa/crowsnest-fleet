@@ -34,11 +34,10 @@ Changes from the original:
   one section per machine (this one first, then each remote second mate's
   machine under its SSH alias), each listing only that machine's work; the
   host boxes, one per machine, tile side by side and wrap onto more rows as
-  machines are added; usage is a one- or two-row strip along the bottom
-  edge instead of a box, grouped by provider, its bars keeping upstream
-  0.2.0's even-pace target tick; the runner panel is hidden by
-  default (`panels.hidden` now defaults to `["runners"]`, and a hidden
-  default is not listed in the footer); gauges fill to the half cell, and
+  machines are added, with upstream's usage panel kept beside them; the runner
+  panel is hidden by default (`panels.hidden` now defaults to
+  `["runners"]`, and a hidden default is not listed in the footer); the
+  host gauges fill to the half cell (the usage bars keep whole cells), and
   the host boxes draw sparklines of recent load and, with room, memory.
   Changed src/ui/mod.rs, src/ui/theme.rs, src/app.rs (machine sections and
   the readings kept for the sparklines), src/config.rs, src/options.rs, the

@@ -354,7 +354,7 @@ fn panel_about(p: Panel) -> &'static str {
             "Load, memory, swap, disks and pressure: one box per machine, this one and each remote second mate's, with a sparkline of recent load. Keys 1-5 show and hide panels from the dashboard too."
         }
         Panel::Usage => {
-            "How much of each agent usage window is spent, in a strip along the bottom. Hide single providers or windows under usage. Keys 1-5 show and hide panels from the dashboard too."
+            "How much of each agent usage window is spent. Hide single providers or windows under usage. Keys 1-5 show and hide panels from the dashboard too."
         }
         Panel::Held => {
             "Calls held for you. It has room only at 140 columns or wider, or when the roster is hidden. Keys 1-5 show and hide panels from the dashboard too."

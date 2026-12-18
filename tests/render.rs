@@ -1294,9 +1294,7 @@ fn options_menu_clears_the_side_panels_at_140() {
 
 #[test]
 fn options_menu_clears_the_side_panels_at_180() {
-    // Two rows more than upstream's 50, which the usage strip takes, so the
-    // menu sits over the same roster rows.
-    insta::assert_snapshot!(options_menu_at(180, 52));
+    insta::assert_snapshot!(options_menu_at(180, 50));
 }
 
 #[test]
@@ -1335,7 +1333,7 @@ fn a_hidden_provider_leaves_the_usage_panel() {
     let term = draw(&s, &app, 100, 34);
     let text = term.backend().to_string();
     assert!(!text.contains("copilot"), "{text}");
-    assert!(text.contains("+3 hidden"), "{text}");
+    assert!(row_text(&term, "USAGE").contains("3 hidden"));
     assert!(
         row_text(&term, "session").contains("41%"),
         "one provider left: no name"
@@ -1809,8 +1807,7 @@ fn a_failed_runner_read_is_shown_in_the_panel_and_the_footer() {
 fn a_long_runner_root_keeps_the_reason_and_the_end_of_the_path() {
     utc();
     let s = runner_read_failed_long_path();
-    // The runner panel is the first of two tiles under the roster.
-    let text = draw(&s, &app_for(&s), 66, 34).backend().to_string();
+    let text = draw(&s, &app_for(&s), 100, 34).backend().to_string();
     assert!(text.contains("Permission denied"), "{text}");
     assert!(text.contains("\u{2026}/actions-runners-locked"), "{text}");
 }
@@ -2078,14 +2075,21 @@ fn a_window_spent_faster_than_its_clock_says_when_it_runs_out() {
     utc();
     let s = ahead_week();
     let wide = draw_light(&s, &app_for(&s), 180, 50);
-    // The usage strip groups claude's windows after its name.
-    let claude = lines_with(&wide, "claude ");
-    let strip = claude.iter().find(|l| l.contains(" week ")).unwrap();
-    assert!(strip.contains(" 86%\u{25b2} out Fri 12:18"), "{wide}");
-    // Windows on or under pace keep their reset time.
-    assert!(strip.contains(" 41% \u{21bb}15:20"), "{wide}");
+    let week = lines_with(&wide, "claude week");
+    assert!(
+        week[0].contains("\u{2500}  86%\u{25b2}  out Fri 12:18"),
+        "{wide}"
+    );
+    // Windows on or under pace keep their reset time, in the same column.
+    assert!(
+        lines_with(&wide, "claude session")[0].contains(" 41%   \u{21bb} 15:20"),
+        "{wide}"
+    );
     let narrow = draw_light(&s, &app_for(&s), 100, 34);
-    assert!(narrow.contains("86%\u{25b2}"), "{narrow}");
+    assert!(
+        lines_with(&narrow, "claude week")[0].contains("86%\u{25b2}"),
+        "{narrow}"
+    );
     insta::assert_snapshot!(draw(&s, &app_for(&s), 180, 50).backend());
 }
 
@@ -2093,42 +2097,59 @@ fn a_window_spent_faster_than_its_clock_says_when_it_runs_out() {
 fn usage_bars_tick_where_an_even_pace_would_be() {
     utc();
     let s = snapshot();
+    let full = "\u{2501}";
+    let empty = "\u{2500}";
     let tick = "\u{2502}";
-    // The usage strip at 100 columns: the session is 87% through its time
-    // with 41% used, so its tick is in the last of its 5 cells.
+    // The side panels' width: 6 cells. The session is 87% through its
+    // time with 41% used, the week 79% through.
     let narrow = draw_light(&s, &app_for(&s), 100, 34);
-    let strip = lines_with(&narrow, "claude session")[0];
+    let session = format!("{}{}{tick}  41%", full.repeat(2), empty.repeat(3));
     assert!(
-        strip.contains(&format!(
-            "session \u{2501}\u{2501}\u{2500}\u{2500}{tick} 41%"
-        )),
+        lines_with(&narrow, "claude session")[0].contains(&session),
         "{narrow}"
     );
+    // With the roster hidden the panel has room for 12 cells, and the labels
+    // and reset times keep theirs.
+    let roomy = with_settings(&s, hide(&[Panel::Roster], &[]), Overrides::default(), None);
+    let term = draw(&s, &roomy, 180, 44);
+    let wide = term.backend().to_string();
+    let session = format!(
+        "claude session           {}{}{tick}{empty}  41%  \u{21bb} 15:20",
+        full.repeat(5),
+        empty.repeat(5)
+    );
+    assert!(
+        lines_with(&wide, "claude session")[0].contains(&session),
+        "{wide}"
+    );
     // Copilot gives no time for its windows: no tick.
-    let copilot = lines_with(&narrow, "copilot")[0];
-    assert!(!copilot.contains(tick), "{narrow}");
+    assert!(
+        lines_with(&wide, "copilot chat")[0].contains(&format!("{}   0%", empty.repeat(12))),
+        "{wide}"
+    );
     // The tick has a colour of its own, one per claude window.
-    let term = draw(&s, &app_for(&s), 180, 44);
     let buf = term.backend().buffer();
-    let ticks = |buf: &ratatui::buffer::Buffer| {
-        (0..buf.area.height)
-            .flat_map(|y| (0..buf.area.width).map(move |x| &buf[(x, y)]))
-            .filter(|c| {
-                c.symbol() == tick && c.fg == Color::Cyan && c.modifier.contains(Modifier::BOLD)
-            })
-            .count()
-    };
-    assert_eq!(ticks(buf), 3, "{}", term.backend());
-    // Turned off, the bars have none.
-    let mut off = hide(&[], &[]);
+    let ticks = (0..buf.area.height)
+        .flat_map(|y| (0..buf.area.width).map(move |x| &buf[(x, y)]))
+        .filter(|c| {
+            c.symbol() == tick && c.fg == Color::Cyan && c.modifier.contains(Modifier::BOLD)
+        })
+        .count();
+    assert_eq!(ticks, 3, "{wide}");
+    // Turned off, the bars are as before.
+    let mut off = hide(&[Panel::Roster], &[]);
     off.usage_target = false;
-    let term = draw(
+    let plain = draw_light(
         &s,
         &with_settings(&s, off, Overrides::default(), None),
         180,
         44,
     );
-    assert_eq!(ticks(term.backend().buffer()), 0, "{}", term.backend());
+    let session = format!("{}{}  41%", full.repeat(5), empty.repeat(7));
+    assert!(
+        lines_with(&plain, "claude session")[0].contains(&session),
+        "{plain}"
+    );
 }
 
 #[test]
@@ -2154,11 +2175,17 @@ fn a_run_out_projected_from_little_use_is_shown_to_the_hour() {
     // 4% of the week used: whole percents make the minutes meaningless.
     let s = ahead_week_with(96, "2026-11-20T11:49:00.000Z");
     let wide = draw_light(&s, &app_for(&s), 180, 50);
-    assert!(wide.contains(" 4%\u{25b2} out ~Fri 12:00"), "{wide}");
+    assert!(
+        lines_with(&wide, "claude week")[0].contains("\u{2500}   4%\u{25b2}  out ~Fri 12:00"),
+        "{wide}"
+    );
     // 20% used is no longer coarse.
     let s = ahead_week_with(80, "2026-11-20T11:49:00.000Z");
     let wide = draw_light(&s, &app_for(&s), 180, 50);
-    assert!(wide.contains("20%\u{25b2} out Fri 11:49"), "{wide}");
+    assert!(
+        lines_with(&wide, "claude week")[0].contains("out Fri 11:49"),
+        "{wide}"
+    );
 }
 
 /// The runners fleet while GitHub refuses for rate limit: the limit was
@@ -2732,8 +2759,7 @@ fn the_restart_count_drops_the_elapsed_time_of_a_busy_lane_whole_too() {
             })
             .unwrap_or_else(|| panic!("no busy pantry lane in\n{text}"))
     };
-    // The runner panel is the first of two tiles under the roster.
-    let text = draw_light(&s, &app_for(&s), 66, 34);
+    let text = draw_light(&s, &app_for(&s), 100, 34);
     let l = lane(&text);
     assert!(l.contains("\u{21ba}4169"), "{l}");
     // The verdict and the count are whole; the time that did not fit is gone.
@@ -2743,7 +2769,7 @@ fn the_restart_count_drops_the_elapsed_time_of_a_busy_lane_whole_too() {
     s.runners
         .iter_mut()
         .for_each(|r| r.service.as_mut().map_or((), |sv| sv.restarts = Some(2)));
-    assert!(lane(&draw_light(&s, &app_for(&s), 66, 34)).contains("8m/40m"));
+    assert!(lane(&draw_light(&s, &app_for(&s), 100, 34)).contains("8m/40m"));
 }
 
 /// The recorded fleet with a remote second mate, `office`, on the machine
@@ -3084,9 +3110,9 @@ fn the_roster_has_a_section_per_machine_in_the_host_boxes_order() {
             assert!(text.contains(name), "{name} at {w}:\n{text}");
         }
         assert!(!text.contains("RUNNERS"), "{w}:\n{text}");
-        // Usage is one strip, not a box.
+        // Usage is one panel, a box, however many machines there are.
         assert_eq!(text.matches("USAGE").count(), 1, "{w}:\n{text}");
-        assert!(!text.contains("USAGE \u{2500}"), "{w}:\n{text}");
+        assert!(text.contains("USAGE \u{2500}"), "{w}:\n{text}");
     }
 }
 
@@ -3149,8 +3175,9 @@ fn host_boxes_wrap_into_rows_as_machines_are_added() {
     // At 80 columns two machines sit side by side, four make two rows of two.
     assert_eq!(rows_of(1, 80), (2, 1));
     assert_eq!(rows_of(3, 80), (4, 2));
-    // At 120 all four fit on one row.
-    assert_eq!(rows_of(3, 120), (4, 1));
+    // At 120 the usage panel beside them takes a tile's share of the width,
+    // so four still make two rows of two.
+    assert_eq!(rows_of(3, 120), (4, 2));
     // In the wide layout's right-hand column, two to a row.
     assert_eq!(rows_of(3, 180), (4, 2));
 }

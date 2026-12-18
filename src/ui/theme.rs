@@ -203,10 +203,6 @@ impl Theme {
             ]
         }
     }
-    /// The divider between items on one line: the usage strip's windows.
-    pub fn divider(&self) -> &'static str {
-        self.g("\u{2502}", "|")
-    }
     /// The mark before a machine's name in the roster's section rules.
     pub fn machine(&self) -> &'static str {
         self.g("\u{25a3}", "#")
