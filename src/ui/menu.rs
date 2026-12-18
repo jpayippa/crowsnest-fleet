@@ -161,13 +161,14 @@ fn draw_in(view: &View, buf: &mut Buffer, g: &Geometry) {
 
     let x = div + 1;
     let selected = menu.index(&items);
-    if items.is_empty() {
+    // Usage with no windows to list, under its target row.
+    if menu.category == Category::Usage && items.iter().all(|i| i.target == Target::UsageTarget) {
         let msg = match view.snap.fresh.get("quota").and_then(|f| f.error.clone()) {
             Some(e) => e,
             None => "no usage windows reported yet".into(),
         };
         let line = Line::from(span(format!("   {}", trunc(&msg, rw - 4)), t.dim()));
-        buf.set_line(x, list_y, &line, rw as u16);
+        buf.set_line(x, list_y + items.len() as u16, &line, rw as u16);
     }
     let shown = list_h as usize;
     let top = selected.map_or(0, |i| (i + 1).saturating_sub(shown));

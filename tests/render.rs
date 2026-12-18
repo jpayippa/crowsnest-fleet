@@ -7,7 +7,7 @@ use crowsnest::config::{Overrides, Panel, Setting, Settings};
 use crowsnest::model::{
     Check, CheckState, Disk, Fleet, Freshness, Host, Job, LastEvent, LogTail, PrChecks, QueueRead,
     QuotaWindow, RemoteFleet, RemoteHost, RepoHistory, RepoRunners, RunInfo, Runner, RunnerSearch,
-    Service, Snapshot, StaleKind, Thresholds, Worker, WorkerState,
+    Service, Snapshot, StaleKind, Subagent, Subagents, Thresholds, Worker, WorkerState,
 };
 use crowsnest::options::Category;
 use crowsnest::sources::{fleet, gh, history, nm, quota, remote};
@@ -722,7 +722,7 @@ fn an_overdue_fleet_read_is_warned_unless_refresh_is_paused() {
 fn the_freshness_cue_is_chosen_by_fit() {
     utc();
     let s = stalled();
-    let cue = |w| row_text(&draw(&s, &app_for(&s), w, 46), "crowsnest firstmate");
+    let cue = |w| row_text(&draw(&s, &app_for(&s), w, 46), "Workers firstmate");
     assert!(
         cue(100).contains("14:27:06 \u{21bb} read 40s ago \u{b7} changed 47s ago"),
         "{}",
@@ -1435,7 +1435,7 @@ fn only_the_roster() {
         let term = draw(&s, &app, w, 34);
         let text = term.backend().to_string();
         assert!(!text.contains("HOST"), "{text}");
-        let top = row_text(&term, "crowsnest firstmate");
+        let top = row_text(&term, "Workers firstmate");
         assert!(
             top.ends_with("\u{256e}\""),
             "the roster spans the screen: {top}"
@@ -2069,6 +2069,82 @@ fn a_window_spent_faster_than_its_clock_says_when_it_runs_out() {
         "{narrow}"
     );
     insta::assert_snapshot!(draw(&s, &app_for(&s), 180, 50).backend());
+}
+
+#[test]
+fn usage_bars_tick_where_an_even_pace_would_be() {
+    utc();
+    let s = snapshot();
+    let full = "\u{2501}";
+    let empty = "\u{2500}";
+    let tick = "\u{2502}";
+    // The side panels' width: 6 cells. The session is 87% through its
+    // time with 41% used, the week 79% through.
+    let narrow = draw_light(&s, &app_for(&s), 100, 34);
+    let session = format!("{}{}{tick}  41%", full.repeat(2), empty.repeat(3));
+    assert!(
+        lines_with(&narrow, "claude session")[0].contains(&session),
+        "{narrow}"
+    );
+    // With the roster hidden the panel has room for 12 cells, and the labels
+    // and reset times keep theirs.
+    let roomy = with_settings(&s, hide(&[Panel::Roster], &[]), Overrides::default(), None);
+    let term = draw(&s, &roomy, 180, 44);
+    let wide = term.backend().to_string();
+    let session = format!(
+        "claude session           {}{}{tick}{empty}  41%  \u{21bb} 15:20",
+        full.repeat(5),
+        empty.repeat(5)
+    );
+    assert!(
+        lines_with(&wide, "claude session")[0].contains(&session),
+        "{wide}"
+    );
+    // Copilot gives no time for its windows: no tick.
+    assert!(
+        lines_with(&wide, "copilot chat")[0].contains(&format!("{}   0%", empty.repeat(12))),
+        "{wide}"
+    );
+    // The tick has a colour of its own, one per claude window.
+    let buf = term.backend().buffer();
+    let ticks = (0..buf.area.height)
+        .flat_map(|y| (0..buf.area.width).map(move |x| &buf[(x, y)]))
+        .filter(|c| {
+            c.symbol() == tick && c.fg == Color::Cyan && c.modifier.contains(Modifier::BOLD)
+        })
+        .count();
+    assert_eq!(ticks, 3, "{wide}");
+    // Turned off, the bars are as before.
+    let mut off = hide(&[Panel::Roster], &[]);
+    off.usage_target = false;
+    let plain = draw_light(
+        &s,
+        &with_settings(&s, off, Overrides::default(), None),
+        180,
+        44,
+    );
+    let session = format!("{}{}  41%", full.repeat(5), empty.repeat(7));
+    assert!(
+        lines_with(&plain, "claude session")[0].contains(&session),
+        "{plain}"
+    );
+}
+
+#[test]
+fn the_usage_options_keep_the_target_row_without_windows() {
+    utc();
+    let mut s = snapshot();
+    s.quota.clear();
+    let app = with_settings(
+        &s,
+        Settings::default(),
+        Overrides::default(),
+        Some((Category::Usage, "target")),
+    );
+    let text = draw_light(&s, &app, 180, 50);
+    let target = lines_with(&text, " target ");
+    assert!(target[0].contains("\u{25c2} on "), "{text}");
+    assert!(text.contains("no usage windows reported yet"), "{text}");
 }
 
 #[test]
@@ -2838,4 +2914,315 @@ fn without_remotes_there_is_one_host_box() {
     let text = draw(&s, &app_for(&s), 180, 44).backend().to_string();
     assert_eq!(text.matches("HOST").count(), 1, "{text}");
     assert!(!text.contains("remote"), "{text}");
+}
+
+#[allow(clippy::too_many_arguments)]
+fn subagent(
+    id: &str,
+    depth: u32,
+    description: &str,
+    agent_type: &str,
+    model: Option<&str>,
+    started_at: i64,
+    written_at: i64,
+    finished: bool,
+    tokens: Option<u64>,
+) -> Subagent {
+    Subagent {
+        id: id.into(),
+        depth,
+        description: description.into(),
+        agent_type: agent_type.into(),
+        model: model.map(str::to_string),
+        started_at: Some(started_at),
+        written_at,
+        finished,
+        tokens,
+    }
+}
+
+/// The recorded fleet with subagents read: the pantry worker runs two (one
+/// nested) and has one finished, a bookshop worker has only a finished one,
+/// and the other bookshop worker runs on codex.
+fn with_subagents() -> Snapshot {
+    let mut s = snapshot();
+    add_subagents(&mut s);
+    s
+}
+
+fn add_subagents(s: &mut Snapshot) {
+    let now = s.now;
+    s.subagents.insert(
+        "pantry-tour-followups".into(),
+        Subagents::Read(vec![
+            subagent(
+                "a1",
+                1,
+                "Survey the pantry schema",
+                "general-purpose",
+                Some("claude-opus-5-5"),
+                now - 1800,
+                now - 30,
+                false,
+                Some(237_412),
+            ),
+            subagent(
+                "c3",
+                2,
+                "Check one table",
+                "Explore",
+                Some("claude-haiku-5"),
+                now - 600,
+                now - 10,
+                false,
+                Some(18_200),
+            ),
+            subagent(
+                "b2",
+                1,
+                "Draft the release notes",
+                "general-purpose",
+                Some("claude-sonnet-5"),
+                now - 3600,
+                now - 1500,
+                true,
+                Some(1_204_000),
+            ),
+        ]),
+    );
+    s.subagents.insert(
+        "bs-p1a-parity-copy".into(),
+        Subagents::Read(vec![subagent(
+            "d4",
+            1,
+            "Compare the copy deck",
+            "general-purpose",
+            None,
+            now - 7200,
+            now - 5000,
+            true,
+            None,
+        )]),
+    );
+    let fleet = s.fleet.as_mut().unwrap();
+    let codex = fleet
+        .workers
+        .iter_mut()
+        .find(|w| w.id == "bs-p1b-headers-hero")
+        .unwrap();
+    codex.harness = "codex".into();
+    s.subagents
+        .insert("bs-p1b-headers-hero".into(), Subagents::Unavailable);
+}
+
+#[test]
+fn subagents_on_the_roster_100() {
+    utc();
+    let s = with_subagents();
+    insta::assert_snapshot!(draw(&s, &app_for(&s), 100, 34).backend());
+}
+
+#[test]
+fn subagents_in_the_detail_180() {
+    utc();
+    let s = with_subagents();
+    let mut app = app_for(&s);
+    open(&s, &mut app, "pantry-tour-followups");
+    insta::assert_snapshot!(draw(&s, &app, 180, 44).backend());
+}
+
+#[test]
+fn a_worker_row_counts_running_of_all_its_subagents() {
+    utc();
+    let s = with_subagents();
+    let term = draw(&s, &app_for(&s), 180, 44);
+    assert!(row_text(&term, "nm ci round 2").contains("\u{21b3}2/3"));
+    assert!(row_text(&term, "nm test starting").contains("\u{21b3}0/1"));
+    // No count for a worker whose harness has no reader, nor for one with
+    // no subagents.
+    assert!(!row_text(&term, "no-mistakes fix round").contains('\u{21b3}'));
+    assert!(!row_text(&term, "needs you (layout-pick)").contains('\u{21b3}'));
+    // Only running subagents get a row, the nested one indented further.
+    let text = term.backend().to_string();
+    let survey = row_text(&term, "Survey the pantry schema");
+    let check = row_text(&term, "Check one table");
+    let indent = |l: &str| l.find(['\u{25d0}', '\u{25cf}']).unwrap();
+    assert_eq!(indent(&check), indent(&survey) + 2, "{text}");
+    assert!(
+        survey.contains("claude-opus-5-5") && survey.contains("30m") && survey.contains("237k")
+    );
+    assert!(!text.contains("Draft the release notes"), "{text}");
+    assert!(!text.contains("Compare the copy deck"), "{text}");
+}
+
+#[test]
+fn the_running_threshold_applies_at_once() {
+    utc();
+    let s = with_subagents();
+    let mut app = app_for(&s);
+    app.thresholds.subagent_running_secs = 20;
+    let term = draw(&s, &app, 180, 44);
+    assert!(row_text(&term, "nm ci round 2").contains("\u{21b3}1/3"));
+    assert!(
+        !term
+            .backend()
+            .to_string()
+            .contains("Survey the pantry schema")
+    );
+}
+
+#[test]
+fn the_detail_lists_every_subagent_or_says_why_it_cannot() {
+    utc();
+    let s = with_subagents();
+    let mut app = app_for(&s);
+    open(&s, &mut app, "pantry-tour-followups");
+    let text = draw(&s, &app, 180, 44).backend().to_string();
+    assert!(text.contains("Draft the release notes"), "{text}");
+    assert!(text.contains("1.2M"), "{text}");
+    let mut app = app_for(&s);
+    open(&s, &mut app, "bs-p1b-headers-hero");
+    let term = draw(&s, &app, 180, 44);
+    row_text(
+        &term,
+        "subagent details are not available for codex workers yet",
+    );
+}
+
+/// The recorded fleet with a fuller backlog: a scout whose report waits,
+/// a held and a blocked queued item, and two done ones.
+fn fleet_view() -> Snapshot {
+    let mut v: serde_json::Value = serde_json::from_str(&fixture("fleet-snapshot.json")).unwrap();
+    let mut scout = v["tasks"][0].clone();
+    scout["id"] = "notes-pr-review".into();
+    scout["kind"] = "scout".into();
+    scout["mode"] = "plain".into();
+    scout["project"] = "/home/captain/firstmate/projects/notes-plugin".into();
+    scout["backlog"] = serde_json::Value::Null;
+    scout["pr"]["url"] = serde_json::Value::Null;
+    v["tasks"].as_array_mut().unwrap().push(scout);
+    let records = v["backlog"]["records"].as_array_mut().unwrap();
+    for r in [
+        serde_json::json!({
+            "id": "pantry-search", "title": "Search across pantry lists", "state": "queued",
+            "repo": "pantry", "kind": "ship", "structured": true,
+            "hold_kind": "until", "hold_reason": "after the 0.4.0 release", "hold_until": "2026-12-01",
+            "body_lines": ["Full-text search over list names and items.", "Keep it client-side for now."]
+        }),
+        serde_json::json!({
+            "id": "bookshop-cart", "title": "Cart and checkout", "state": "queued",
+            "repo": "bookshop", "kind": "ship", "structured": true,
+            "blocked_reason": "needs the payment provider keys",
+            "unresolved_blocker_ids": ["bookshop-vps-shared-deploy"]
+        }),
+        serde_json::json!({
+            "id": "pantry-audit", "title": "Audit the pantry data model", "state": "done",
+            "repo": "pantry", "kind": "scout", "structured": true,
+            "report_path": "data/pantry-audit/report.md",
+            "completion": {"date": "2026-11-18", "verb": "reported"}
+        }),
+        serde_json::json!({
+            "id": "bookshop-header-fonts", "title": "Header fonts", "state": "done",
+            "repo": "bookshop", "kind": "ship", "structured": true,
+            "pr_url": "https://github.com/acme/bookshop/pull/88",
+            "completion": {"date": "2026-11-17", "verb": "merged"}
+        }),
+    ] {
+        records.push(r);
+    }
+    let mut s = snapshot();
+    s.fleet = Some(fleet::parse(&v.to_string()).unwrap());
+    s
+}
+
+fn on_fleet(s: &Snapshot) -> App {
+    let mut app = app_for(s);
+    app.apply(Action::Screen, s);
+    app
+}
+
+#[test]
+fn fleet_screen_100() {
+    utc();
+    let s = fleet_view();
+    insta::assert_snapshot!(draw(&s, &on_fleet(&s), 100, 34).backend());
+}
+
+#[test]
+fn fleet_screen_180() {
+    utc();
+    let s = fleet_view();
+    insta::assert_snapshot!(draw(&s, &on_fleet(&s), 180, 44).backend());
+}
+
+#[test]
+fn fleet_detail_180() {
+    utc();
+    let s = fleet_view();
+    let mut app = on_fleet(&s);
+    app.apply(Action::Focus, &s);
+    while app.backlog.as_deref() != Some("pantry-search") {
+        app.apply(Action::Down, &s);
+    }
+    app.apply(Action::Toggle, &s);
+    insta::assert_snapshot!(draw(&s, &app, 180, 44).backend());
+}
+
+#[test]
+fn the_title_names_the_screen_and_f_switches_it() {
+    utc();
+    let s = fleet_view();
+    let mut app = app_for(&s);
+    let title = |app: &App| {
+        draw(&s, app, 180, 44)
+            .backend()
+            .to_string()
+            .lines()
+            .next()
+            .unwrap()
+            .to_string()
+    };
+    assert!(title(&app).contains("crowsnest \u{b7} Workers"));
+    app.apply(Action::Screen, &s);
+    let text = draw(&s, &app, 180, 44).backend().to_string();
+    assert!(title(&app).contains("crowsnest \u{b7} Fleet"));
+    // The Fleet screen's waiting group holds the held calls: no box for them.
+    assert!(!text.contains("HELD CALLS"), "{text}");
+    assert!(text.contains("WAITING ON YOU 9"), "{text}");
+}
+
+#[test]
+fn a_selected_project_filters_the_backlog() {
+    utc();
+    let s = fleet_view();
+    let mut app = on_fleet(&s);
+    while app.project.as_deref() != Some("pantry") {
+        app.apply(Action::Down, &s);
+    }
+    let term = draw(&s, &app, 180, 44);
+    let text = term.backend().to_string();
+    for shown in ["pantry-storage-r2", "pantry-search", "pantry-audit"] {
+        assert!(text.contains(shown), "{shown}: {text}");
+    }
+    for hidden in [
+        "webshop-release-dev-to-main",
+        "bookshop-cart",
+        "notes-pr-review",
+    ] {
+        assert!(!text.contains(hidden), "{hidden}: {text}");
+    }
+    assert!(row_text(&term, "project: pantry").contains("s  workers"));
+    // Every count of the project's row.
+    let row = row_text(&term, "\u{25b8} pantry");
+    let counts: Vec<&str> = row.split_whitespace().skip(3).take(4).collect();
+    assert_eq!(counts, ["1", "1", "3", "1"], "{row}");
+}
+
+/// The README's picture of the Workers screen.
+#[test]
+fn readme_workers_100() {
+    utc();
+    let mut s = stalled();
+    add_subagents(&mut s);
+    insta::assert_snapshot!(draw(&s, &app_for(&s), 100, 44).backend());
 }

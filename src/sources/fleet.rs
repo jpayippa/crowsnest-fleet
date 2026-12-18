@@ -3,7 +3,9 @@
 //! crowsnest never reads firstmate's state files directly.
 
 use crate::exec::valid_route as safe_name;
-use crate::model::{Fleet, HeldCall, LastEvent, RemoteSecondmate, Worker};
+use crate::model::{
+    BacklogItem, BacklogState, Fleet, LastEvent, RemoteSecondmate, ScoutReport, Worker,
+};
 use crate::timefmt;
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
@@ -17,7 +19,15 @@ struct Snapshot {
     generated: String,
     backlog: Backlog,
     tasks: Vec<Task>,
+    scout_reports: Vec<Report>,
     secondmate_current: SecondmateCurrent,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Report {
+    id: String,
+    path: PathBuf,
 }
 
 #[derive(Deserialize, Default)]
@@ -32,10 +42,81 @@ struct Record {
     id: Option<String>,
     title: Option<String>,
     state: Option<String>,
+    structured: bool,
+    kind: Option<String>,
     repo: Option<String>,
-    hold_kind: Option<String>,
     captain_actionable: bool,
+    hold_kind: Option<String>,
+    hold_reason: Option<String>,
+    hold_until: Option<String>,
     hold_age_days: Option<i64>,
+    blocked_reason: Option<String>,
+    unresolved_blocker_ids: Vec<String>,
+    pr_url: Option<String>,
+    report_path: Option<String>,
+    body_lines: Vec<String>,
+    links: Vec<serde_json::Value>,
+    since: Option<String>,
+    completion: Completion,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct Completion {
+    date: Option<String>,
+    verb: Option<String>,
+}
+
+impl Record {
+    /// The backlog item, or `None` for a row firstmate could not structure
+    /// or one in a state crowsnest does not know.
+    fn item(&self) -> Option<BacklogItem> {
+        let state = match self.state.as_deref()? {
+            "in_flight" => BacklogState::InFlight,
+            "queued" => BacklogState::Queued,
+            "done" => BacklogState::Done,
+            _ => return None,
+        };
+        let id = self.id.clone().filter(|_| self.structured)?;
+        let completed = [&self.completion.verb, &self.completion.date]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" ");
+        Some(BacklogItem {
+            id,
+            title: self.title.clone().unwrap_or_default(),
+            state,
+            kind: self.kind.clone(),
+            project: self.repo.clone(),
+            captain_actionable: self.captain_actionable,
+            hold_kind: self.hold_kind.clone(),
+            hold_reason: self.hold_reason.clone(),
+            hold_until: self.hold_until.clone(),
+            hold_age_days: self.hold_age_days,
+            blocked_reason: self.blocked_reason.clone(),
+            blockers: self.unresolved_blocker_ids.clone(),
+            pr_url: self.pr_url.clone(),
+            report_path: self.report_path.clone(),
+            notes: self.body_lines.clone(),
+            links: self.links.iter().map(link_text).collect(),
+            since: self.since.clone(),
+            completed: (!completed.is_empty()).then_some(completed),
+        })
+    }
+}
+
+/// A backlog link as text: the string itself, or an object's url.
+fn link_text(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Object(m) => ["url", "href", "path", "id"]
+            .iter()
+            .find_map(|k| m.get(*k).and_then(|x| x.as_str()).map(str::to_string))
+            .unwrap_or_else(|| v.to_string()),
+        other => other.to_string(),
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -315,27 +396,22 @@ pub fn parse(json: &str) -> Result<Fleet, String> {
         workers.push(w);
     }
 
-    let held = snap
-        .backlog
-        .records
+    // A scout whose task is still live has a report waiting for the
+    // captain; a done one's report shows in its backlog item instead.
+    let reports = snap
+        .scout_reports
         .iter()
-        .filter(|r| r.captain_actionable)
-        .map(|r| HeldCall {
-            id: r.id.clone().unwrap_or_default(),
-            title: r.title.clone().unwrap_or_default(),
-            age_days: r.hold_age_days,
+        .filter_map(|r| {
+            let w = workers
+                .iter()
+                .find(|w| w.id == r.id && w.parent.is_none())?;
+            Some(ScoutReport {
+                id: r.id.clone(),
+                path: r.path.clone(),
+                project: w.project.clone(),
+            })
         })
         .collect();
-    let next = snap
-        .backlog
-        .records
-        .iter()
-        .find(|r| r.state.as_deref() == Some("queued") && r.hold_kind.as_deref() != Some("captain"))
-        .map(|r| HeldCall {
-            id: r.id.clone().unwrap_or_default(),
-            title: r.title.clone().unwrap_or_default(),
-            age_days: None,
-        });
 
     let remote_secondmates = snap
         .secondmate_current
@@ -348,8 +424,13 @@ pub fn parse(json: &str) -> Result<Fleet, String> {
     Ok(Fleet {
         generated,
         workers,
-        held,
-        next,
+        backlog: snap
+            .backlog
+            .records
+            .iter()
+            .filter_map(Record::item)
+            .collect(),
+        reports,
         remote_secondmates,
     })
 }
@@ -415,9 +496,68 @@ mod tests {
         assert_eq!(sm.fm_state, "no_active_work");
         assert!(sm.detail.contains("pane gone"));
 
-        assert_eq!(fleet.held.len(), 8);
-        assert_eq!(fleet.held[0].age_days, Some(8));
-        assert_eq!(fleet.next.as_ref().unwrap().id, "pantry-release-0-4-0");
+        assert_eq!(fleet.held().count(), 8);
+        assert_eq!(fleet.held().next().unwrap().hold_age_days, Some(8));
+        assert_eq!(fleet.next().unwrap().id, "pantry-release-0-4-0");
+        assert_eq!(fleet.backlog.len(), 13);
+        assert!(
+            fleet.reports.is_empty(),
+            "no scout report is for a live task"
+        );
+    }
+
+    /// The fixture with a done item, an unstructured row, and a scout report
+    /// for a live task and for a finished one.
+    fn with_backlog_extras() -> String {
+        let mut v: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
+        let records = v["backlog"]["records"].as_array_mut().unwrap();
+        records.push(serde_json::json!({
+            "id": "pantry-audit", "title": "Audit the pantry", "state": "done",
+            "kind": "scout", "repo": "pantry", "structured": true,
+            "captain_actionable": false, "report_path": "data/pantry-audit/report.md",
+            "body_lines": ["read the audit"], "links": ["https://example.com/a", {"url": "https://example.com/b"}],
+            "completion": {"date": "2026-11-18", "verb": "reported"}
+        }));
+        records.push(serde_json::json!({"id": "loose", "state": "queued", "structured": false}));
+        v["scout_reports"] = serde_json::json!([
+            {"id": "fleet-tui-dashboard", "path": "/fm/data/fleet-tui-dashboard/report.md", "kind": "scout"},
+            {"id": "pantry-audit", "path": "/fm/data/pantry-audit/report.md", "kind": "scout"}
+        ]);
+        v.to_string()
+    }
+
+    #[test]
+    fn reads_the_backlog_and_waiting_reports() {
+        let fleet = parse(&with_backlog_extras()).unwrap();
+        assert!(
+            fleet.backlog.iter().all(|b| b.id != "loose"),
+            "an unstructured row is dropped"
+        );
+        let done = fleet
+            .backlog
+            .iter()
+            .find(|b| b.id == "pantry-audit")
+            .unwrap();
+        assert_eq!(done.state, BacklogState::Done);
+        assert_eq!(done.project.as_deref(), Some("pantry"));
+        assert_eq!(done.completed.as_deref(), Some("reported 2026-11-18"));
+        assert_eq!(done.notes, ["read the audit"]);
+        assert_eq!(
+            done.links,
+            ["https://example.com/a", "https://example.com/b"]
+        );
+        let held = fleet
+            .backlog
+            .iter()
+            .find(|b| b.id == "webshop-shop-price-ids-2")
+            .unwrap();
+        assert_eq!(held.state, BacklogState::Queued);
+        assert_eq!(held.hold_kind.as_deref(), Some("captain"));
+        // Only the report of a live task waits; the done one's shows in its
+        // backlog item.
+        let ids: Vec<&str> = fleet.reports.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, ["fleet-tui-dashboard"]);
+        assert_eq!(fleet.reports[0].project, "crowsnest");
     }
 
     #[test]

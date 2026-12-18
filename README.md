@@ -1,7 +1,7 @@
 # crowsnest
 
 > **This is a modified version of [crowsnest](https://github.com/friesentius/crowsnest) by Tyler Friesen**, kept in a private repository and licensed, like the original, under MIT OR Apache-2.0.
-> What was changed is listed in [NOTICE](NOTICE); the main change is that remote second mates' workers and machines are shown (see [Remote second mates](#remote-second-mates)).
+> It is based on upstream 0.2.0. What was changed is listed in [NOTICE](NOTICE); the main change is that remote second mates' workers and machines are shown (see [Remote second mates](#remote-second-mates)).
 > The install instructions below are upstream's.
 
 A read-only terminal dashboard for a [firstmate](https://github.com/kunchenguid/firstmate) fleet.
@@ -9,7 +9,7 @@ Run it in a pane beside firstmate to see, at a glance, every crewmate, its no-mi
 It is written in Rust with [ratatui](https://ratatui.rs), and it is a single binary.
 
 ```text
-╭ ¹crowsnest firstmate @ deckhand ────────────────────── 14:27:06 ↻ read 40s ago · changed 47s ago ╮
+╭ ¹crowsnest · Workers firstmate @ deckhand ──────────── 14:27:06 ↻ read 40s ago · changed 47s ago ╮
 │  ? 1 asking you    ! 2 stale   ◆ 1 at gate   ◐ 4 working   ✓ 0 done   ○ 2 idle   ⚑ 8 held calls  │
 ├──────────────────────────────────────────────────────────────────────────────────────────────────┤
 │   STATE      TASK                  PROJECT        PIPELINE  STEP            PR · CI          AGE │
@@ -22,9 +22,11 @@ It is written in Rust with [ratatui](https://ratatui.rs), and it is a single bin
 │   ◆ GATE     bs-p1d-footer-links   bookshop       ✓✓◆······ parked 4m       #1234 ✓ 12/12  2h20m │
 │              nm review gate: findings 2 awaiting, parked 4m                       changed 4m ago │
 │   ◐ WORKING  pantry-tour-followups pantry         ✓✓✓✓✓✓✓✓◐ ci 35m          #122 ◐ 3/4       41m │
-│              nm ci round 2: CI checks running, waiting for results... (34m ago)  changed 35m ago │
+│              ↳2/3 nm ci round 2: CI checks running, waiting for results... (34m… changed 35m ago │
+│              ◐ Survey the pantry schema              general-purpose  claude-opus-5-5  30m  237k │
+│                ◐ Check one table                               Explore  claude-haiku-5  10m  18k │
 │   ◐ WORKING  bs-p1a-parity-copy    bookshop       ✓✓✓◐····· test 4m         -                 6m │
-│              nm test starting: claude producing output (6s ago)                   changed 4m ago │
+│              ↳0/1 nm test starting: claude producing output (6s ago)              changed 4m ago │
 │   ◐ WORKING  bs-p1b-headers-hero   bookshop       ········· not run         -                 2m │
 │              no-mistakes fix round, waiting until 14:36                           changed 2m ago │
 │   ◐ WORKING  pantry-rss-feed       pantry         ✓✓✓✓◐···· document 1h05m  -                 1m │
@@ -40,31 +42,78 @@ It is written in Rust with [ratatui](https://ratatui.rs), and it is a single bin
 │                                                                                                  │
 │                                                                                                  │
 │                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
-│                                                                                                  │
 ├──────────────────────────────────────────────────────────────────────────────────────────────────┤
 │ next pantry-release-0-4-0 - Next: pantry release 0 4 0                                           │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
 ╭ ²RUNNERS ✓ moving ──────── q1 ╮╭ ³HOST ─────────────────────────╮╭ ⁴USAGE ───────────────────────╮
-│ ◐ pantry   ✓ moving 8m/40m    ││ load 3.42 2.95 2.71  16 cpu    ││ copilot premium … ━━━━━━ 100% │
-│   └ Lint wait 6m → 14:58      ││ mem  ━━━━━━──  72% 9.0G avail  ││ claude session    ━━────  41% │
-│ ○ bookshop idle               ││ swap ━━──────  25% 6.0G free   ││ claude week       ━━────  35% │
-│                               ││ disk / 61%  /home 78%          ││ claude Fable week ━─────  11% │
+│ ◐ pantry   ✓ moving 8m/40m ↺2 ││ load 3.42 2.95 2.71  16 cpu    ││ copilot premium … ━━━━━━ 100% │
+│   └ Lint wait 6m → 14:58      ││ mem  ━━━━━━──  72% 9.0G avail  ││ claude session    ━━───│  41% │
+│ ○ bookshop idle               ││ swap ━━──────  25% 6.0G free   ││ claude week       ━━──│─  35% │
+│                               ││ disk / 61%  /home 78%          ││ claude Fable week ━───│─  11% │
 │                               ││ psi  mem 0.4%  cpu 6.1%        ││ +2 more windows               │
 ╰───────────────────────────────╯╰────────────────────────────────╯╰───────────────────────────────╯
- ↑↓  select  ⏎  detail  tab  runners  o  options  ?  help  q  quit            nm 9s gh 25s quota 2m 
+ ↑↓  select  ⏎  detail  tab  runners  s  fleet  ?  help  q  quit              nm 9s gh 25s quota 2m 
 ```
 
 Workers that need you sort to the top and stand out.
 The USAGE panel shows how much of each window is used (quota-axi reports what is left, crowsnest flips it), most-used first, with the reset time beside it.
+A `│` tick on each bar (`|` with `--ascii`), in a colour of its own, marks the target: the use an even pace would have reached by now, which is how much of the window's time has passed (92% of the way through the week, a tick at 92%). Fill past the tick is ahead of pace, fill short of it is behind. The bar's own colour still follows how much is used, and a window quota-axi reports no elapsed share for (its `pace.elapsedPercent`; Copilot's monthly ones, when it does not know their cycle) has no tick. The bars are 6 cells, or 12 where the panel has room for them beside the whole labels and reset times. Turn the tick off under usage in the options menu.
 A window being spent faster than its clock runs (quota-axi's pace `ahead`) will run out before it resets: its percentage turns yellow and gets a `▲`, and where there is room the reset time is replaced by when quota-axi projects it runs out (`86%▲  out Fri 12:18`). Percentages are reported whole, so while less than 20% of a window is used the projection is too coarse for minutes and is shown to the hour (`4%▲  out ~Fri 12:00`). A window early in its time, whose projection quota-axi calls `early`, is not flagged. Windows on or under pace look as usual.
-Press Enter on a row to open its detail: every pipeline step with its duration, each PR check, the last status line, and the worktree.
+A Claude worker that has started subagents (agents it runs inside its own session, such as Claude's Agent tool) leads its second line with `↳2/3`: how many of its subagents, at every depth, are running, of all it has started.
+Each running subagent gets an indented row under its worker, with what it does, its type, model, how long ago it started, and the tokens of its last call (`237k`); one a subagent started is indented further.
+A subagent runs while it has not finished and its transcript was written in the last 2 minutes (the `subagent running` threshold).
+Press Enter on a row to open its detail: every pipeline step with its duration, each PR check, the last status line, the worktree, and every subagent, finished ones dimmed.
+Workers on another harness show no count, and their detail says subagent details are not available for that harness yet.
 Press Tab to move to the runner panel, pick a runner with the arrows, and press Enter for its detail (see [Runners](#runners)).
 At 140 columns or more the panels move to a right-hand column, and the held captain calls get their own box.
 The small number before each panel's title is its key: press `1` to `5` to hide or show that panel, and the others take its room.
-Press `o` for the options menu, where you can also hide single usage providers or windows and change the thresholds and refresh intervals (see [Settings](#settings)).
+
+Press `s` for the Fleet screen, and `s` again to go back to the Workers screen; the title says which one is on.
+The Fleet screen takes the workers' place (and the held calls' box, whose items it lists) and keeps the other panels:
+
+```text
+╭ ¹crowsnest · Fleet firstmate @ deckhand ────────────── 14:27:06 ↻ read 40s ago · changed 47s ago ╮
+│   PROJECT                                     LIVE  QUEUED    HELD    DONE                       │
+│ ▸ all projects                                   5       2       9       2                       │
+│   bookshop                                       2       1       -       1                       │
+│   crowsnest                                      1       -       -       -                       │
+│   notes-plugin                                   1       -       1       -                       │
+│   pantry                                         1       1       3       1                       │
+│   webshop                                        -       -       3       -                       │
+├──────────────────────────────────────────────────────────────────────────────────────────────────┤
+│  WAITING ON YOU 9                                                                                │
+│   ✉ notes-pr-review             notes-plugin     scout report waiting to be read                 │
+│   ⚑ webshop-shop-price-ids-2    webshop          Held for the captain: webshop shop pr…  held 8d │
+│   ⚑ webshop-release-dev-to-main webshop          Held for the captain: webshop release…  held 5d │
+│   ⚑ webshop-vps-shared-deploy   webshop          Held for the captain: webshop vps sha…  held 4d │
+│   ⚑ bookshop-vps-shared-deploy  -                Held for the captain: bookshop vps sh…  held 4d │
+│   ⚑ pantry-storage-r2           pantry           Held for the captain: pantry storage …  held 4d │
+│   ⚑ brand-direction-later       -                Held for the captain: brand direction…  held 3d │
+│   ⚑ notes-macros-later          notes-plugin     Held for the captain: notes macros la…  held 1d │
+│   ⚑ pantry-sitemap-cache        pantry           Held for the captain: pantry sitemap …  held 1d │
+│  QUEUED 3                                                                                        │
+│   ○ pantry-release-0-4-0        pantry           Next: pantry release 0 4 0                      │
+│   ‖ pantry-search               pantry           Search across p…  held: after the 0.4.0 releas… │
+│   ○ bookshop-cart               bookshop         Cart and checkout                       blocked │
+│  RECENTLY DONE 2                                                                                 │
+│   more below                                                                                     │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+╭ ²RUNNERS ✓ moving ──────── q1 ╮╭ ³HOST ─────────────────────────╮╭ ⁴USAGE ───────────────────────╮
+│ ◐ pantry   ✓ moving 8m/40m ↺2 ││ load 3.42 2.95 2.71  16 cpu    ││ copilot premium … ━━━━━━ 100% │
+│   └ Lint wait 6m → 14:58      ││ mem  ━━━━━━──  72% 9.0G avail  ││ claude session    ━━───│  41% │
+│ ○ bookshop idle               ││ swap ━━──────  25% 6.0G free   ││ claude week       ━━──│─  35% │
+│                               ││ disk / 61%  /home 78%          ││ claude Fable week ━───│─  11% │
+│                               ││ psi  mem 0.4%  cpu 6.1%        ││ +2 more windows               │
+╰───────────────────────────────╯╰────────────────────────────────╯╰───────────────────────────────╯
+ ↑↓  project  tab  backlog  s  workers  o  options  ?  help  q  quit          nm 9s gh 25s quota 2m 
+```
+
+The table on top counts, for each project, its live workers, its queued items, its held ones and the done ones firstmate keeps; the first row is every project.
+Below it is the backlog: what waits on you (scout reports waiting to be read first, then the items held for your call), what is queued (held ones say why), and what was recently done.
+Items in flight are the workers on the Workers screen, so they are counted, not listed.
+Tab moves the keys between the table and the backlog; moving in the table picks the project the backlog shows.
+Enter on a backlog item opens its notes, PR, report, links, blockers and hold under it; Esc closes it.
+Press `o` for the options menu, where you can also hide single usage providers or windows, turn the usage target tick off, and change the thresholds and refresh intervals (see [Settings](#settings)).
 
 ## Install
 
@@ -112,6 +161,7 @@ The ones you are most likely to want:
 | `--stale-minutes MIN` | 30 | How long a working task may go without a status line or pipeline activity before it is shown as stale. |
 | `--parked-minutes MIN` | 10 | How long a no-mistakes gate may wait on its worker before the row is flagged stale and counted in the header. |
 | `--wait-grace-minutes MIN` | 5 | How long after a worker's declared `until` time its row is flagged because nothing followed. |
+| `--subagent-running-minutes MIN` | 2 | How recently an unfinished subagent's transcript must have been written for it to count as running. |
 | `--fleet-interval SECS` | 60 | Seconds between fleet snapshots. |
 | `--pipeline-interval SECS` | 15 | Seconds between no-mistakes status reads for each live task. |
 | `--github-interval SECS` | 60 | Seconds between GitHub reads while a PR, busy runner or queued job is on screen (at least 30; 5 minutes otherwise). |
@@ -127,7 +177,7 @@ The ones you are most likely to want:
 | `--ascii` | | ASCII borders and glyphs, for fonts without box drawing. |
 | `--once` | | Collect everything once, print it as JSON, and exit. |
 
-The stale, parked, wait and runner thresholds, the fleet, pipeline, GitHub and remote intervals, `--ascii`, and the runner folders and units are also [settings](#settings).
+The stale, parked, wait, subagent and runner thresholds, the intervals, `--ascii`, and the runner folders and units are also [settings](#settings).
 A flag wins over the config file for the run it is given on, and the options menu shows that setting as locked.
 
 `NO_COLOR` is honoured.
@@ -137,11 +187,12 @@ Colours are the terminal's 16 ANSI colours, so they follow your dark or light th
 
 | Key | Action |
 | --- | --- |
-| `↑` `↓` or `j` `k` | Select a worker (`g` and `G`: first and last) |
+| `↑` `↓` or `j` `k` | Select a worker (`g` and `G`: first and last); on the Fleet screen, a project or a backlog item |
 | `Enter`, `l` or `→` | Open or close its detail |
 | `Esc`, `h` or `←` | Close the detail |
-| `Tab` | Move the keys to the runner panel and back; there `↑` `↓` pick a runner, `Enter` opens its detail, `Esc` goes back |
-| `f` | Filter: all, active, needs you |
+| `Tab` | Move the keys to the runner panel and back; there `↑` `↓` pick a runner, `Enter` opens its detail, `Esc` goes back. On the Fleet screen, move them between the projects and the backlog |
+| `s` | Switch between the Workers and Fleet screens |
+| `f` | Filter the workers: all, active, needs you |
 | `r` | Refresh everything now |
 | `p` | Pause or resume automatic refresh |
 | `o` or `F2` | Options menu |
@@ -178,11 +229,13 @@ hidden = ["runners"]                     # roster, runners, host, usage, held
 
 [usage]
 hidden = ["copilot/premium_interactions"] # a provider, or provider/window-id
+target = true                             # the even-pace tick on each bar
 
 [thresholds]
 stale_minutes = 30
 parked_minutes = 10
 wait_grace_minutes = 5
+subagent_running_minutes = 2
 runner_silent_minutes = 10
 runner_overdue_factor = 2.0
 runner_pickup_minutes = 5
@@ -206,11 +259,13 @@ units = { "~/ci/actions-runner-app" = "actions-runner-app.service" }  # runner f
 
 | Key | Default | What it does |
 | --- | --- | --- |
-| `panels.hidden` | `[]` | Panels to hide: `roster`, `runners`, `host`, `usage`, `held`. The others take their room; with the roster hidden, the panels fill the screen. |
+| `panels.hidden` | `[]` | Panels to hide: `roster`, `runners`, `host`, `usage`, `held`. The others take their room; with the roster hidden, the panels fill the screen. The roster is the place of the Workers or Fleet screen, so hiding it hides both. |
 | `usage.hidden` | `[]` | Usage entries to hide: a whole provider (`copilot`), or one window as `provider/window-id` (`copilot/premium_interactions`), using quota-axi's provider names and window ids. The USAGE title counts what is hidden. |
+| `usage.target` | `true` | Draw the target tick on each usage bar: where its use would be at an even pace, which is how much of the window's time quota-axi reports has passed. |
 | `thresholds.stale_minutes` | 30 | As `--stale-minutes`, 1 to 1440. |
 | `thresholds.parked_minutes` | 10 | As `--parked-minutes`, 1 to 1440. |
 | `thresholds.wait_grace_minutes` | 5 | As `--wait-grace-minutes`, 0 to 1440. |
+| `thresholds.subagent_running_minutes` | 2 | As `--subagent-running-minutes`, 1 to 1440. |
 | `thresholds.runner_silent_minutes` | 10 | As `--runner-silent-minutes`, 1 to 1440. |
 | `thresholds.runner_overdue_factor` | 2.0 | As `--runner-overdue-factor`, 1.0 to 100.0. |
 | `thresholds.runner_pickup_minutes` | 5 | As `--runner-pickup-minutes`, 1 to 1440. |
@@ -353,7 +408,7 @@ The watched home's own roster has one row for it; crowsnest also reads what it i
 ```
 
 - **Its workers** are read from its own home with `bin/fm-on.sh <id> fm-fleet-snapshot.sh --json`, the watched home's documented route to a remote second mate, and shown right under its row as `<id>/<task>`, most urgent first among them, with the same state, PR and age columns as local rows. What its summary listed as active children is replaced by them.
-  A remote worker's pipeline runs on its own machine, so crowsnest does not read its steps: the PIPELINE strip is empty and STEP shows what that home's firstmate reads of it (`nm working`, `nm parked`, `nm done`). Its PR's checks are read here like any other's.
+  A remote worker's pipeline runs on its own machine, so crowsnest does not read its steps: the PIPELINE strip is empty and STEP shows what that home's firstmate reads of it (`nm working`, `nm parked`, `nm done`). Its PR's checks are read here like any other's. Its subagents' transcripts are on that machine too, so none are shown under it.
   A remote worker that home reads as working from its run step is not marked stale however old its last status line is, as a local worker with a live run is not. A remote parked gate stays a GATE row: how long it has been parked is not read here, so it never turns STALE for waiting too long.
 - **Its machine** gets its own host box, labelled with the SSH alias, from one `ssh -o BatchMode=yes <alias>` read of `/proc/loadavg`, `/proc/meminfo`, `/proc/pressure/{memory,cpu}`, `nproc` and `df -P -k` of `/` and the second mate's home and code root (a path with a space, quote or other shell character is left out of `df`, not the box). The local box is then titled with this machine's name. Second mates on one machine share its box. The box's title says how old its reading is.
 - **Usage** is shared between the machines, so the USAGE panel stays this machine's and is never read remotely.
@@ -380,10 +435,11 @@ A quiet fleet should look up to date, not frozen:
 ## Where the data comes from
 
 Crowsnest reads documented, stable interfaces only, and never firstmate's internal files.
+The one exception is outside firstmate: subagents are read from Claude Code's own session files, until firstmate's snapshot carries them (see `docs/upstream.md`).
 
 | Panel | Source | Default cadence |
 | --- | --- | --- |
-| Roster, held calls | `bin/fm-fleet-snapshot.sh --json`, schema `fm-fleet-snapshot.v1` | 60 s (`--fleet-interval`), or at once on `r`; crowsnest never reads firstmate's state files, so nothing else speeds it up |
+| Workers, Fleet screen, held calls | `bin/fm-fleet-snapshot.sh --json`, schema `fm-fleet-snapshot.v1` (its tasks, backlog records and scout reports) | 60 s (`--fleet-interval`), or at once on `r`; crowsnest never reads firstmate's state files, so nothing else speeds it up |
 | Pipeline strip and steps | `no-mistakes axi status`, inside each no-mistakes task's worktree | 15 s |
 | PR checks | one `gh api graphql` read query for every PR on screen | 60 s (`--github-interval`) while anything is active, otherwise 5 min |
 | Runners | `.runner` files in runner folders; a local process scan for `Runner.Listener`, `Runner.Worker` and the CPU time of the processes under the worker (not the worker itself); the modification times of the newest `_diag` logs and step output pages, and the newest worker and runner logs, followed from where they were last read (first read from the end, searching back up to 2 MiB) when they changed | 5 s (folders re-listed every 60 s, and when a listener starts or stops) |
@@ -392,6 +448,7 @@ Crowsnest reads documented, stable interfaces only, and never firstmate's intern
 | Runner queue | `gh api --method GET repos/<owner>/<repo>/actions/runs?status=queued\|in_progress&per_page=100` of every repository together (8 reads at a time) and each run's `.../jobs?per_page=100`; GitHub lists newest first, so when a state has more than 100 runs its last page, the oldest runs that have waited longest, is read too (GitHub lists at most 1000 runs of one status, so past that it is page 10), and the runs between are counted as `+N runs unread`; jobs past the first 100 of a run are counted as `+N jobs unread` | with PR checks, which a queued job keeps on their active cadence |
 | Runner history | `gh api --method GET repos/<owner>/<repo>/actions/runs?status=completed&per_page=10`, and the jobs of each run not read before (a finished run never changes, so it is read once, and kept in `$XDG_CACHE_HOME/crowsnest/history` so that a restart does not read them again) | 10 min, or when a watched run finishes |
 | Runner registration | `gh api --method GET repos/<owner>/<repo>/actions/runners` (needs admin read) | 5 min |
+| Subagents | for each Claude worker, the newest session in `$CLAUDE_CONFIG_DIR/projects/<worktree slug>/` (else `~/.claude/projects/...`): each `subagents/agent-*.meta.json`, each transcript's size and time, its first line once, and its last 64 KiB (up to 1 MiB) when it grew; prompts and output are never read into crowsnest | 10 s, and at once when the workers change |
 | Host | load, memory, swap, disks, and Linux pressure stall information | 2 s |
 | Usage | `quota-axi --no-credential-refresh --json --full` | 5 min |
 | Remote second mates' workers | `bin/fm-on.sh <id> fm-fleet-snapshot.sh --json`, for each remote entry in the snapshot's registry | 60 s (`--remote-interval`), or at once on `r` |
@@ -403,7 +460,7 @@ GitHub is read through your `gh` login, whose 5000 requests an hour (REST and Gr
 Every `gh api` read asks for the response headers, so crowsnest knows how much of each budget is left. A list asked for again carries the ETag of its last answer; when nothing changed GitHub answers 304, which does not count against the budget, and the last answer is reused.
 When fewer requests are left than would last until the budget resets at the current pace (keeping half for other programs), GitHub reads slow down; under a tenth of the REST budget the footer says `gh 7% left 4m`, with the age of the GitHub data beside it, and while the wait between reads is longer than the cadence the settings give (the budget stretched it, up to the time to the reset) the RUNNERS panel says `GitHub reads slowed: next 14:48, data 12m old`.
 When GitHub refuses for rate limit, crowsnest stops asking until the reset time GitHub gives: the last data stays, the footer says `gh limit → 14:48`, and the RUNNERS panel says when reads resume and how old its queue is. A rate-limit refusal is not counted as a failure.
-A source that fails keeps its last good data and is marked with `!` in the footer (`host !`, `runners !`, `nm !`, `gh !`, `quota !`, `remote !`); the fleet snapshot's error is spelled out under the summary line, and the host and runner errors at the top of their panels.
+A source that fails keeps its last good data and is marked with `!` in the footer (`host !`, `runners !`, `subagents !`, `nm !`, `gh !`, `quota !`, `remote !`); the fleet snapshot's error is spelled out under the summary line, and the host and runner errors at the top of their panels.
 The host fails outright only when load, memory and disks all failed; the runners fail outright when a root cannot be listed and no runner was found. An unreadable root, an unreadable or malformed `.runner` file, or a process table that cannot be scanned is otherwise a partial failure: the runners that were read stay.
 When its read fails outright, it is retried less often, doubling up to 5 minutes, until it recovers; a read where only some items failed, such as one unresolvable PR or one worktree, is still marked but keeps its normal cadence.
 The fleet snapshot is the expensive one (a few CPU-seconds per run), which is why it runs once a minute; everything else is close to free.
@@ -421,7 +478,7 @@ When one is missing, its source is marked with `!` and the rest keeps working.
 - quota-axi is asked with `--full`, which carries each window's projected run-out time and, as quota-axi documents, ignores `QUOTA_AXI_MAX_AGE`: every read (every 5 minutes) asks the vendor.
 - The fleet snapshot's optional summary cache is pointed at crowsnest's own cache directory (`$XDG_CACHE_HOME/crowsnest`), never at the firstmate home.
 - Crowsnest takes no firstmate locks, moves no inbox files, and never runs the `steer` or `watch` commands the snapshot lists.
-- `tests/readonly.rs` runs the real binary against a scratch firstmate home with logging shims for every command, and fails if any file under the home changes or any command was not a read.
+- `tests/readonly.rs` runs the real binary against a scratch firstmate home with logging shims for every command, and a scratch Claude projects folder, and fails if any file under either changes or any command was not a read.
 - The only files crowsnest writes are its own `config.toml`, and only when you change a setting, and its cache directory: the finished runs it has read (`history/<owner>+<repo>.json`, which can be deleted at any time) and the fleet snapshot's summary cache; a config path inside the firstmate home is refused, and `--once` never writes it.
 - Runner folders and units in `config.toml` that lie inside the firstmate home are refused and reported, and a search by folder name never enters it, so crowsnest never reads there on a config file's say-so.
 
@@ -435,6 +492,8 @@ cargo clippy --all-targets -- -D warnings
 cargo insta review          # after an intentional UI change
 ```
 
+To contribute, see [CONTRIBUTING.md](CONTRIBUTING.md).
+
 The code is split so the data layer can be reused without the UI:
 
 - `sources/` turns each command's output into the types in `model.rs`, and knows nothing about the screen.
@@ -444,17 +503,17 @@ The code is split so the data layer can be reused without the UI:
 - `ui/` draws a `Snapshot`.
 
 The fixtures in `tests/fixtures` are real outputs with names, paths and accounts replaced.
-`docs/upstream.md` explains how crowsnest relates to firstmate upstream.
+`docs/upstream.md` explains how crowsnest relates to firstmate upstream, and `GLOSSARY.md` names the things crowsnest shows (worker, subagent, fleet, and the two screens).
 
 ### Releasing
 
 Pushing to `main` releases the version in `Cargo.toml` unless a release with exactly that version already exists (tags have no `v` prefix).
 Only plain `X.Y.Z` versions are released; a pre-release version such as `0.2.0-rc.1` fails the workflow.
 
-1. On `dev`, bump `version` in `Cargo.toml` (and `Cargo.lock`).
+1. Bump `version` in `Cargo.toml` (and `Cargo.lock`) through a pull request to `dev`, since `dev` is protected.
 2. Open a `dev` to `main` pull request titled "Release X.Y.Z". Its body becomes the release notes, so write them there.
 3. Squash-merge it. The Release workflow runs the CI checks, builds the three archives and their checksums, attests their provenance, tags the commit, publishes the release and checks that every asset is attached.
-4. Merge `main` back into `dev`, so the squash commit is in `dev`'s history.
+4. Open a `main` to `dev` pull request and merge it (not squash), so the squash commit is in `dev`'s history; `dev` is protected, so this back-merge also goes through a pull request.
 
 Running the Release workflow by hand is a dry run that builds everything but tags and publishes nothing.
 If a run fails after tagging, delete the orphan tag and re-run it.

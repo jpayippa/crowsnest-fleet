@@ -186,6 +186,15 @@ impl Theme {
     pub fn bar_empty(&self) -> &'static str {
         self.g("\u{2500}", "-")
     }
+    /// The tick on a usage bar where its use would be at an even pace.
+    pub fn target_glyph(&self) -> &'static str {
+        self.g("\u{2502}", "|")
+    }
+    /// The target tick's colour: none of the bar's green, yellow or red, so
+    /// it shows on filled cells as well as empty ones.
+    pub fn target(&self) -> Style {
+        self.fg(Color::Cyan).add_modifier(Modifier::BOLD)
+    }
 
     pub fn border_set(&self) -> border::Set<'static> {
         if self.ascii {

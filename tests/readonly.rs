@@ -4,6 +4,7 @@
 //! read.
 
 use crowsnest::exec::ReadCommand;
+use crowsnest::sources::subagents;
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -44,6 +45,19 @@ const MUTATING: &[&str] = &[
     "--yes",
     "-y",
 ];
+
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for e in fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let dest = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy_dir(&e.path(), &dest);
+        } else {
+            fs::copy(e.path(), dest).unwrap();
+        }
+    }
+}
 
 fn write_exec(path: &Path, body: &str) {
     fs::write(path, format!("#!/bin/sh\n{body}")).unwrap();
@@ -130,6 +144,24 @@ fn once_reads_everything_and_writes_nothing() {
     ] {
         fs::create_dir_all(worktrees.join(wt)).unwrap();
     }
+    // Claude Code's session files for the pantry worker, where its
+    // subagents are read; the earlier session in the folder is older.
+    let claude = root.join("claude");
+    let sessions = claude
+        .join("projects")
+        .join(subagents::slug(&worktrees.join("pantry-82978c/2/pantry")));
+    copy_dir(
+        &Path::new(FIXTURES)
+            .join("claude-projects/-home-captain--worktrees-pantry-82978c-2-pantry"),
+        &sessions,
+    );
+    fs::File::options()
+        .write(true)
+        .open(sessions.join("5f1c0de0-0000-4000-8000-000000000000.jsonl"))
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(86_400))
+        .unwrap();
+    let claude_before = fingerprint(&claude);
     fs::write(home.join("state/fleet-ledger.jsonl"), "{}\n").unwrap();
     fs::write(home.join("state/some-task.status"), "working: example\n").unwrap();
     fs::copy(
@@ -238,6 +270,7 @@ esac
         .env("PATH", path)
         .env("HOME", &root)
         .env("XDG_CONFIG_HOME", &config_dir)
+        .env("CLAUDE_CONFIG_DIR", &claude)
         .env("CN_LOG", &log)
         .env("CN_FIXTURES", FIXTURES)
         .env("CN_WORKTREES", &worktrees)
@@ -260,7 +293,7 @@ esac
     );
 
     // Everything was read.
-    for tier in ["host", "runners", "fleet", "nm", "gh", "quota"] {
+    for tier in ["host", "runners", "fleet", "nm", "gh", "quota", "subagents"] {
         let f = &snap["fresh"][tier];
         assert!(f["error"].is_null(), "{tier}: {}", f["error"]);
         assert!(f["ok_at"].is_i64(), "{tier} was read");
@@ -306,6 +339,22 @@ esac
     assert_eq!(snap["gh_budget"]["core"]["remaining"], 4321);
     assert_eq!(snap["gh_budget"]["graphql"]["limit"], 5000);
     assert!(snap["gh_budget"]["core"]["paused_until"].is_null());
+
+    // The pantry worker's subagents, in tree order, and nothing written
+    // under the Claude folder they were read from.
+    let pantry = &snap["subagents"]["pantry-tour-followups"];
+    assert_eq!(pantry["kind"], "read");
+    let ids: Vec<&str> = pantry["subagents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["a1fixture", "c3fixture", "b2fixture"]);
+    assert!(
+        claude_before == fingerprint(&claude),
+        "a file under the Claude projects folder changed"
+    );
 
     // Nothing under the firstmate home changed, and nothing was added.
     assert_eq!(

@@ -2,8 +2,8 @@
 
 use crate::config::{self, Overrides, Panel, Settings};
 use crate::model::{
-    CheckState, Pipeline, PrChecks, RunnerThresholds, Snapshot, Stale, Thresholds, Worker,
-    WorkerState, classify,
+    BacklogItem, BacklogState, CheckState, Fleet, Pipeline, PrChecks, RunnerThresholds,
+    ScoutReport, Snapshot, Stale, Subagents, Thresholds, Worker, WorkerState, classify,
 };
 use crate::options::{self, Category, Item, RunnerList, Target};
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,6 +33,29 @@ impl Filter {
     }
 }
 
+/// The screen in the roster's place: the workers, or the whole fleet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Screen {
+    Workers,
+    Fleet,
+}
+
+impl Screen {
+    pub fn title(self) -> &'static str {
+        match self {
+            Screen::Workers => "Workers",
+            Screen::Fleet => "Fleet",
+        }
+    }
+}
+
+/// Which part of the Fleet screen the arrow keys move in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FleetFocus {
+    Projects,
+    Backlog,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Up,
@@ -42,11 +65,14 @@ pub enum Action {
     Toggle,
     Collapse,
     Filter,
+    /// Switch between the Workers and Fleet screens.
+    Screen,
     Refresh,
     Pause,
     Help,
     Quit,
-    /// Move the keys between the roster and the runner panel (Tab).
+    /// Move the keys between the roster and the runner panel, or on the
+    /// Fleet screen between the projects and the backlog (Tab).
     Focus,
     /// Open or close the options menu.
     Options,
@@ -164,6 +190,15 @@ pub struct App {
     pub runner: Option<String>,
     /// The selected runner's detail view is open.
     pub runner_detail: bool,
+    pub screen: Screen,
+    pub fleet_focus: FleetFocus,
+    /// The project the Fleet screen's backlog is filtered to; `None` for
+    /// all projects.
+    pub project: Option<String>,
+    /// The selected backlog row, by [`FleetRow::key`].
+    pub backlog: Option<String>,
+    /// The backlog row whose detail is open, by [`FleetRow::key`].
+    pub backlog_open: Option<String>,
     /// A fleet read this old is overdue, unless refresh is paused.
     pub read_overdue_secs: i64,
     changes: BTreeMap<String, Seen>,
@@ -214,6 +249,11 @@ impl App {
             focus: Focus::Roster,
             runner: None,
             runner_detail: false,
+            screen: Screen::Workers,
+            fleet_focus: FleetFocus::Projects,
+            project: None,
+            backlog: None,
+            backlog_open: None,
             read_overdue_secs: DEFAULT_READ_OVERDUE_SECS,
             changes: BTreeMap::new(),
             seeded: false,
@@ -315,6 +355,13 @@ impl App {
             Action::Options if self.menu.is_some() => self.menu = None,
             Action::Options => self.menu = Some(Menu::new(Category::Panels)),
             _ if self.menu.is_some() => self.apply_menu(action, snap),
+            Action::Screen => {
+                self.screen = match self.screen {
+                    Screen::Workers => Screen::Fleet,
+                    Screen::Fleet => Screen::Workers,
+                }
+            }
+            _ if self.fleet_shown() => return self.apply_fleet(action, snap),
             _ => {
                 let rows = visible_rows(snap, self);
                 // A hidden runner panel cannot have the keys.
@@ -460,6 +507,92 @@ impl App {
         self.menu.as_ref().is_some_and(|m| m.edit.is_some())
     }
 
+    /// The Fleet screen is in the roster's place. With the roster panel
+    /// hidden there is no room for it, and the keys work as on the Workers
+    /// screen.
+    pub fn fleet_shown(&self) -> bool {
+        self.screen == Screen::Fleet && self.settings.shown(Panel::Roster)
+    }
+
+    /// The project the backlog is filtered to, while it is still in the
+    /// fleet; a project with nothing left reads as all projects.
+    pub fn fleet_project(&self, fleet: &Fleet) -> Option<&str> {
+        self.project
+            .as_deref()
+            .filter(|p| project_counts(fleet).1.iter().any(|r| r.name == *p))
+    }
+
+    /// Keys on the Fleet screen.
+    fn apply_fleet(&mut self, action: Action, snap: &Snapshot) -> bool {
+        let Some(fleet) = &snap.fleet else {
+            return matches!(action, Action::Refresh);
+        };
+        match action {
+            Action::Refresh => return true,
+            Action::Pause => self.paused = !self.paused,
+            Action::Help => self.help = true,
+            Action::Focus => {
+                self.fleet_focus = match self.fleet_focus {
+                    FleetFocus::Projects => FleetFocus::Backlog,
+                    FleetFocus::Backlog => FleetFocus::Projects,
+                }
+            }
+            // Enter on a project goes down to its backlog.
+            Action::Toggle if self.fleet_focus == FleetFocus::Projects => {
+                self.fleet_focus = FleetFocus::Backlog
+            }
+            Action::Collapse if self.fleet_focus == FleetFocus::Backlog => {
+                // Esc closes the detail first, then goes back to the projects.
+                if self.backlog_open.take().is_none() {
+                    self.fleet_focus = FleetFocus::Projects;
+                }
+            }
+            _ if self.fleet_focus == FleetFocus::Projects => {
+                let names: Vec<Option<String>> = std::iter::once(None)
+                    .chain(project_counts(fleet).1.into_iter().map(|p| Some(p.name)))
+                    .collect();
+                let current = self.fleet_project(fleet).map(str::to_string);
+                let idx = names.iter().position(|n| *n == current).unwrap_or(0);
+                if let Some(to) = step(action, idx, names.len()) {
+                    self.project = names[to].clone();
+                }
+            }
+            _ => {
+                let keys: Vec<String> = fleet_rows(fleet, self.fleet_project(fleet))
+                    .iter()
+                    .map(FleetRow::key)
+                    .collect();
+                let idx = self.backlog_index(&keys).unwrap_or(0);
+                if action == Action::Toggle {
+                    if let Some(k) = keys.get(idx) {
+                        self.backlog_open = match &self.backlog_open {
+                            Some(open) if open == k => None,
+                            _ => Some(k.clone()),
+                        };
+                        self.backlog = Some(k.clone());
+                    }
+                } else if let Some(to) = step(action, idx, keys.len()) {
+                    self.backlog = keys.get(to).cloned();
+                }
+            }
+        }
+        false
+    }
+
+    /// Index of the selected backlog row among `keys`, defaulting to the
+    /// first.
+    pub fn backlog_index(&self, keys: &[String]) -> Option<usize> {
+        if keys.is_empty() {
+            return None;
+        }
+        Some(
+            self.backlog
+                .as_ref()
+                .and_then(|k| keys.iter().position(|x| x == k))
+                .unwrap_or(0),
+        )
+    }
+
     /// Keys on the dashboard, against the rows and runners on screen
     /// (`runners` as [`runner_keys`] gives them).
     fn apply_dashboard(&mut self, action: Action, rows: &[Row], runners: &[String]) -> bool {
@@ -566,7 +699,7 @@ impl App {
 
     /// The runner panel has the keys, and there is a runner to select.
     pub fn runners_focused(&self, snap: &Snapshot) -> bool {
-        self.focus == Focus::Runners && !snap.runners.is_empty()
+        self.focus == Focus::Runners && !snap.runners.is_empty() && !self.fleet_shown()
     }
 
     /// Index of the selected row, defaulting to the first row.
@@ -583,6 +716,170 @@ impl App {
     }
 }
 
+/// Where a movement key takes a selection at `idx` among `len` rows.
+fn step(action: Action, idx: usize, len: usize) -> Option<usize> {
+    let last = len.checked_sub(1)?;
+    match action {
+        Action::Up => Some(idx.saturating_sub(1)),
+        Action::Down => Some((idx + 1).min(last)),
+        Action::Top => Some(0),
+        Action::Bottom => Some(last),
+        _ => None,
+    }
+}
+
+/// A group of the Fleet screen's backlog, in the order shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Group {
+    /// Scout reports waiting to be read, then items held for the captain.
+    WaitingOnYou,
+    /// Queued items, held ones included.
+    Queued,
+    /// The done items firstmate keeps.
+    RecentlyDone,
+}
+
+impl Group {
+    pub fn title(self) -> &'static str {
+        match self {
+            Group::WaitingOnYou => "WAITING ON YOU",
+            Group::Queued => "QUEUED",
+            Group::RecentlyDone => "RECENTLY DONE",
+        }
+    }
+
+    /// The group of a backlog item. In-flight items are live workers: the
+    /// Workers screen has them, so they are counted, not listed.
+    fn of(item: &BacklogItem) -> Option<Group> {
+        match item.state {
+            _ if item.captain_actionable => Some(Group::WaitingOnYou),
+            BacklogState::InFlight => None,
+            BacklogState::Queued => Some(Group::Queued),
+            BacklogState::Done => Some(Group::RecentlyDone),
+        }
+    }
+}
+
+/// One row of the Fleet screen's backlog.
+#[derive(Debug, Clone, Copy)]
+pub enum FleetRow<'a> {
+    Report(&'a ScoutReport),
+    Item(&'a BacklogItem),
+}
+
+impl FleetRow<'_> {
+    /// What keeps a row selected between reads. A report and its task's
+    /// backlog item share an id, so reports are marked.
+    pub fn key(&self) -> String {
+        match self {
+            FleetRow::Report(r) => format!("report:{}", r.id),
+            FleetRow::Item(i) => i.id.clone(),
+        }
+    }
+
+    pub fn project(&self) -> Option<&str> {
+        match self {
+            FleetRow::Report(r) => Some(r.project.as_str()),
+            FleetRow::Item(i) => i.project.as_deref(),
+        }
+    }
+
+    pub fn group(&self) -> Option<Group> {
+        match self {
+            FleetRow::Report(_) => Some(Group::WaitingOnYou),
+            FleetRow::Item(i) => Group::of(i),
+        }
+    }
+}
+
+/// The backlog as the Fleet screen lists it, group by group, in
+/// firstmate's order within each; only `project`'s rows when one is given.
+pub fn fleet_groups<'a>(
+    fleet: &'a Fleet,
+    project: Option<&str>,
+) -> Vec<(Group, Vec<FleetRow<'a>>)> {
+    let rows: Vec<FleetRow> = fleet
+        .reports
+        .iter()
+        .map(FleetRow::Report)
+        .chain(fleet.backlog.iter().map(FleetRow::Item))
+        .filter(|r| project.is_none() || r.project() == project)
+        .collect();
+    [Group::WaitingOnYou, Group::Queued, Group::RecentlyDone]
+        .into_iter()
+        .map(|g| {
+            (
+                g,
+                rows.iter()
+                    .filter(|r| r.group() == Some(g))
+                    .copied()
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+/// The backlog rows in the order shown, for moving the selection.
+pub fn fleet_rows<'a>(fleet: &'a Fleet, project: Option<&str>) -> Vec<FleetRow<'a>> {
+    fleet_groups(fleet, project)
+        .into_iter()
+        .flat_map(|(_, rows)| rows)
+        .collect()
+}
+
+/// One project of the Fleet screen's table.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProjectCounts {
+    pub name: String,
+    /// Workers on it, a second mate's left out.
+    pub live: usize,
+    /// Queued items with no hold.
+    pub queued: usize,
+    /// Queued items with a hold.
+    pub held: usize,
+    /// Done items firstmate keeps.
+    pub done: usize,
+}
+
+/// The "all projects" row, and every project with live workers or
+/// backlog items, by name. Items with no project count only in the first.
+pub fn project_counts(fleet: &Fleet) -> (ProjectCounts, Vec<ProjectCounts>) {
+    let mut all = ProjectCounts {
+        name: "all projects".into(),
+        ..Default::default()
+    };
+    let mut by: BTreeMap<String, ProjectCounts> = BTreeMap::new();
+    {
+        let mut bump = |name: Option<&str>, add: fn(&mut ProjectCounts)| {
+            add(&mut all);
+            if let Some(n) = name.filter(|n| !n.is_empty()) {
+                add(by.entry(n.to_string()).or_insert_with(|| ProjectCounts {
+                    name: n.into(),
+                    ..Default::default()
+                }));
+            }
+        };
+        // A second mate and its workers are not this fleet's live workers.
+        for w in fleet
+            .workers
+            .iter()
+            .filter(|w| w.parent.is_none() && w.kind != "secondmate")
+        {
+            bump(Some(&w.project), |c| c.live += 1);
+        }
+        for b in &fleet.backlog {
+            let add: fn(&mut ProjectCounts) = match b.state {
+                BacklogState::Queued if b.hold_kind.is_some() => |c| c.held += 1,
+                BacklogState::Queued => |c| c.queued += 1,
+                BacklogState::Done => |c| c.done += 1,
+                BacklogState::InFlight => |_| {},
+            };
+            bump(b.project.as_deref(), add);
+        }
+    }
+    (all, by.into_values().collect())
+}
+
 /// One worker as the roster shows it.
 #[derive(Debug, Clone)]
 pub struct Row<'a> {
@@ -591,6 +888,8 @@ pub struct Row<'a> {
     pub pipeline: Option<&'a Pipeline>,
     pub pr: Option<&'a PrChecks>,
     pub stale: Option<Stale>,
+    /// Its subagents, once they have been read.
+    pub subagents: Option<&'a Subagents>,
 }
 
 impl Row<'_> {
@@ -741,6 +1040,11 @@ pub fn all_rows<'a>(snap: &'a Snapshot, th: &Thresholds) -> Vec<Row<'a>> {
                 pipeline,
                 pr: pr_url.and_then(|u| snap.prs.get(u)),
                 stale,
+                // Likewise its subagents: they are read only for this
+                // machine's workers.
+                subagents: (!w.is_remote_child())
+                    .then(|| snap.subagents.get(&w.id))
+                    .flatten(),
             }
         })
         .collect();
@@ -815,6 +1119,177 @@ mod tests {
         }
     }
 
+    fn item(
+        id: &str,
+        state: BacklogState,
+        project: Option<&str>,
+        captain: bool,
+        hold: Option<&str>,
+    ) -> BacklogItem {
+        BacklogItem {
+            id: id.into(),
+            title: format!("{id} title"),
+            state,
+            kind: None,
+            project: project.map(str::to_string),
+            captain_actionable: captain,
+            hold_kind: hold.map(str::to_string),
+            hold_reason: None,
+            hold_until: None,
+            hold_age_days: None,
+            blocked_reason: None,
+            blockers: Vec::new(),
+            pr_url: None,
+            report_path: None,
+            notes: Vec::new(),
+            links: Vec::new(),
+            since: None,
+            completed: None,
+        }
+    }
+
+    /// A fleet with a backlog in every group, across two projects.
+    fn backlog_snap() -> Snapshot {
+        use BacklogState::*;
+        let w = |id: &str, kind: &str, project: &str| Worker {
+            id: id.into(),
+            kind: kind.into(),
+            project: project.into(),
+            fm_state: "working".into(),
+            ..Default::default()
+        };
+        let mut child = w("kid", "ship", "p1");
+        child.parent = Some("sm".into());
+        Snapshot {
+            fleet: Some(Fleet {
+                workers: vec![
+                    w("f1", "ship", "p1"),
+                    w("sm", "secondmate", "2nd mate"),
+                    child,
+                ],
+                backlog: vec![
+                    item("f1", InFlight, Some("p1"), false, None),
+                    item("q1", Queued, Some("p1"), false, None),
+                    item("ask", Queued, Some("p1"), true, Some("captain")),
+                    item("h1", Queued, Some("p2"), false, Some("until")),
+                    item("np", Queued, None, false, None),
+                    item("d1", Done, Some("p1"), false, None),
+                ],
+                reports: vec![ScoutReport {
+                    id: "r1".into(),
+                    path: "/fm/data/r1/report.md".into(),
+                    project: "p2".into(),
+                }],
+                ..Default::default()
+            }),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn the_backlog_is_grouped_with_what_waits_on_you_first() {
+        let s = backlog_snap();
+        let fleet = s.fleet.as_ref().unwrap();
+        let keys = |project: Option<&str>| -> Vec<(Group, Vec<String>)> {
+            fleet_groups(fleet, project)
+                .into_iter()
+                .map(|(g, rows)| (g, rows.iter().map(FleetRow::key).collect()))
+                .collect()
+        };
+        let v = |k: &[&str]| k.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            keys(None),
+            [
+                (Group::WaitingOnYou, v(&["report:r1", "ask"])),
+                (Group::Queued, v(&["q1", "h1", "np"])),
+                (Group::RecentlyDone, v(&["d1"])),
+            ]
+        );
+        assert_eq!(
+            keys(Some("p1")),
+            [
+                (Group::WaitingOnYou, v(&["ask"])),
+                (Group::Queued, v(&["q1"])),
+                (Group::RecentlyDone, v(&["d1"])),
+            ]
+        );
+        let (all, rows) = project_counts(fleet);
+        let c = |name: &str, live, queued, held, done| ProjectCounts {
+            name: name.into(),
+            live,
+            queued,
+            held,
+            done,
+        };
+        // A second mate and its workers are not live workers here; an item
+        // with no project counts only in the total.
+        assert_eq!(all, c("all projects", 1, 2, 2, 1));
+        assert_eq!(rows, [c("p1", 1, 1, 1, 1), c("p2", 0, 0, 1, 0)]);
+    }
+
+    #[test]
+    fn the_fleet_screen_keys() {
+        let s = backlog_snap();
+        let mut app = App::default();
+        app.apply(Action::Screen, &s);
+        assert_eq!(app.screen, Screen::Fleet);
+        // The projects have the keys: moving selects the filter.
+        app.apply(Action::Down, &s);
+        assert_eq!(app.project.as_deref(), Some("p1"));
+        app.apply(Action::Bottom, &s);
+        assert_eq!(app.project.as_deref(), Some("p2"));
+        app.apply(Action::Top, &s);
+        assert_eq!(app.project, None);
+        app.apply(Action::Down, &s);
+        // Tab to the backlog: p1's rows are ask, q1, d1.
+        app.apply(Action::Focus, &s);
+        assert_eq!(app.fleet_focus, FleetFocus::Backlog);
+        app.apply(Action::Down, &s);
+        assert_eq!(app.backlog.as_deref(), Some("q1"));
+        app.apply(Action::Toggle, &s);
+        assert_eq!(app.backlog_open.as_deref(), Some("q1"));
+        // Esc closes the detail, then goes back to the projects.
+        app.apply(Action::Collapse, &s);
+        assert_eq!(app.backlog_open, None);
+        assert_eq!(app.fleet_focus, FleetFocus::Backlog);
+        app.apply(Action::Collapse, &s);
+        assert_eq!(app.fleet_focus, FleetFocus::Projects);
+        // Enter on a project goes down to its backlog.
+        app.apply(Action::Toggle, &s);
+        assert_eq!(app.fleet_focus, FleetFocus::Backlog);
+        // The workers filter does nothing here, and the worker selection
+        // stays where it was.
+        app.apply(Action::Filter, &s);
+        assert_eq!(app.filter, Filter::All);
+        assert_eq!(app.selected, None);
+        app.apply(Action::Screen, &s);
+        assert_eq!(app.screen, Screen::Workers);
+        app.apply(Action::Filter, &s);
+        assert_eq!(app.filter, Filter::Active);
+    }
+
+    #[test]
+    fn a_project_gone_from_the_fleet_filters_nothing() {
+        let mut s = backlog_snap();
+        let mut app = App::default();
+        app.apply(Action::Screen, &s);
+        app.apply(Action::Bottom, &s);
+        assert_eq!(app.project.as_deref(), Some("p2"));
+        // p2's held item and report go; p2 leaves the table.
+        let fleet = s.fleet.as_mut().unwrap();
+        fleet.backlog.retain(|b| b.id != "h1");
+        fleet.reports.clear();
+        assert_eq!(app.fleet_project(s.fleet.as_ref().unwrap()), None);
+        // The backlog keys move over every project's rows, as shown.
+        app.apply(Action::Focus, &s);
+        app.apply(Action::Down, &s);
+        assert_eq!(app.backlog.as_deref(), Some("q1"));
+        // The table reads as "all projects": Down picks the first project.
+        app.apply(Action::Focus, &s);
+        app.apply(Action::Down, &s);
+        assert_eq!(app.project.as_deref(), Some("p1"));
+    }
+
     #[test]
     fn remote_workers_follow_their_second_mate_and_keep_their_own_keys() {
         let mut s = snap();
@@ -850,6 +1325,9 @@ mod tests {
                 ..Default::default()
             },
         );
+        // Nor its subagents.
+        s.subagents
+            .insert("b-work".into(), crate::model::Subagents::Read(Vec::new()));
         let rows = all_rows(&s, &Thresholds::new(1800));
         let keys: Vec<String> = rows.iter().map(|r| r.worker.key()).collect();
         assert_eq!(
@@ -866,6 +1344,8 @@ mod tests {
         );
         assert!(rows[1].pipeline.is_some());
         assert!(rows[6].pipeline.is_none());
+        assert!(rows[1].subagents.is_some());
+        assert!(rows[6].subagents.is_none());
         assert_eq!(rows[6].state, WorkerState::Done);
 
         // Selecting the remote row selects it, not the local one.
@@ -1117,8 +1597,13 @@ mod tests {
         app.apply(Action::Change { up: true }, &s);
         assert_eq!(app.settings.parked_minutes, 10);
         assert_eq!(app.thresholds.parked_secs, 180);
-        // Two rows on, the runner stall threshold, also applied at once.
+        // Two rows on, the subagent running threshold, applied at once.
         app.apply(Action::Down, &s);
+        app.apply(Action::Down, &s);
+        app.apply(Action::Change { up: true }, &s);
+        assert_eq!(app.settings.subagent_running_minutes, 3);
+        assert_eq!(app.thresholds.subagent_running_secs, 3 * 60);
+        // Then the runner stall threshold, also applied at once.
         app.apply(Action::Down, &s);
         app.apply(Action::Change { up: true }, &s);
         assert_eq!(app.settings.runner_silent_minutes, 15);
