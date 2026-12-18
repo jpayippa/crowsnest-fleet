@@ -1,6 +1,5 @@
 ---
 source: tests/render.rs
-assertion_line: 299
 expression: term.backend()
 ---
 "+ 1 crowsnest firstmate @ deckhand --------------------- 14:27:06 @ read 40s ago . changed 47s ago +"
@@ -24,16 +23,16 @@ expression: term.backend()
 "|             | # GATE        its no-mistakes run is parked at a gate                |             |"
 "|             | * WORKING     working                                                |             |"
 "|             | = PAUSED      paused, for example on a declared wait                 |             |"
-"|             | v DONE        reported done                                          |             |"
-"|             | ~ UNKNOWN     firstmate cannot tell                                  |             |"
+"+-------------| v DONE        reported done                                          |-------------+"
+"| next pantry-| ~ UNKNOWN     firstmate cannot tell                                  |             |"
 "+-------------| o IDLE        nothing in flight                                      |-------------+"
-"| next pantry-| runners       x STALLED/DOWN/NOT PICKING UP ^ SLOW * moving o idle   |             |"
-"+-------------+----------------------------------------------------------------------+-------------+"
-"+ 2 RUNNERS v | Each row ends with when it changed; a block means just now.          |-------------+"
-"| * pantry   v| The header: when the fleet was last read, and last changed.          | ###### 100% |"
-"|   ` Lint wai+----------------------------------------------------------------------+ ##----  41% |"
-"| o bookshop i| crowsnest only reads. Act on the fleet by talking to firstmate.      | ##----  35% |"
-"|             | Press any key to close.                                              | #-----  11% |"
+"+ 2 RUNNERS v | runners       x STALLED/DOWN/NOT PICKING UP ^ SLOW * moving o idle   |-------------+"
+"| * pantry   v+----------------------------------------------------------------------+  16 cpu     |"
+"|   ` Lint wai| Each row ends with when it changed; a block means just now.          |l            |"
+"| o bookshop i| The header: when the fleet was last read, and last changed.          |             |"
 "|             +----------------------------------------------------------------------+             |"
-"+-------------------------------++--------------------------------++-------------------------------+"
+"|             | crowsnest only reads. Act on the fleet by talking to firstmate.      |             |"
+"+-------------| Press any key to close.                                              |-------------+"
+" 4 USAGE copil+----------------------------------------------------------------------+              "
+"         claude session ##--- 41%  week ##--- 35%  Fable week =---- 11%                             "
 " j/k  select  ret  detail  tab  runners  o  options  ?  help  q  quit         nm 9s gh 25s quota 2m "

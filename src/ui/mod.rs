@@ -9,11 +9,10 @@ mod menu;
 pub mod runners;
 pub mod theme;
 
-use crate::app::{App, Row, visible_rows};
+use crate::app::{App, Row, Trend, machine_of, remote_machines, visible_rows};
 use crate::config::Panel;
 use crate::model::{
-    CheckState, Host, PrChecks, RemoteHost, Snapshot, StaleKind, StepStatus, Thresholds,
-    WorkerState,
+    CheckState, Host, PrChecks, Snapshot, StaleKind, StepStatus, Thresholds, WorkerState,
 };
 use crate::timefmt;
 use ratatui::Frame;
@@ -22,12 +21,24 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, Widget};
+use std::collections::VecDeque;
 use theme::Theme;
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Width from which the wide layout is used.
 pub const WIDE: u16 = 140;
 const RIGHT_COL: u16 = 50;
+/// The right-hand column once it holds more than one host box: two to a row,
+/// each wide enough for `HOST` and a machine's name beside its age.
+const RIGHT_COL_MACHINES: u16 = 58;
+
+fn right_col(view: &View) -> u16 {
+    if host_boxes(view) > 1 && view.app.settings.shown(Panel::Host) {
+        RIGHT_COL_MACHINES
+    } else {
+        RIGHT_COL
+    }
+}
 
 pub struct View<'a> {
     pub snap: &'a Snapshot,
@@ -35,10 +46,13 @@ pub struct View<'a> {
     pub theme: Theme,
 }
 
-/// A line of content, or a separator drawn across the box borders.
+/// A line of content, or a separator drawn across the box borders, bare or
+/// with a label set into it.
+#[derive(Clone)]
 enum Content<'a> {
     Line(Line<'a>),
     Sep,
+    Rule(Line<'a>),
 }
 
 fn span<'a>(text: impl Into<String>, style: Style) -> Span<'a> {
@@ -134,11 +148,14 @@ fn wrap_items(
     lines
 }
 
+/// A gauge `n` cells wide, filled to the half cell.
 fn bar(theme: &Theme, pct: f64, n: usize, style: Style) -> Vec<Span<'static>> {
-    let full = ((pct.clamp(0.0, 100.0) / 100.0) * n as f64).round() as usize;
+    let halves = ((pct.clamp(0.0, 100.0) / 100.0) * n as f64 * 2.0).round() as usize;
+    let (full, half) = (halves / 2, halves % 2);
     vec![
         span(theme.bar_full().repeat(full), style),
-        span(theme.bar_empty().repeat(n - full), theme.dim()),
+        span(theme.bar_half().repeat(half), style),
+        span(theme.bar_empty().repeat(n - full - half), theme.dim()),
     ]
 }
 
@@ -188,6 +205,20 @@ fn draw_box(
                 buf.set_string(area.x, y, tee_l, border);
                 buf.set_string(area.x + 1, y, horiz.repeat(area.width as usize - 2), border);
                 buf.set_string(area.right() - 1, y, tee_r, border);
+            }
+            Content::Rule(label) => {
+                buf.set_string(area.x, y, tee_l, border);
+                buf.set_string(area.x + 1, y, horiz.repeat(area.width as usize - 2), border);
+                buf.set_string(area.right() - 1, y, tee_r, border);
+                let mut spans = vec![span(" ", border)];
+                spans.extend(label.spans);
+                spans.push(span(" ", border));
+                buf.set_line(
+                    area.x + 2,
+                    y,
+                    &Line::from(spans),
+                    area.width.saturating_sub(4),
+                );
             }
             Content::Line(line) => {
                 buf.set_line(x, y, &line, w as u16);
@@ -916,6 +947,127 @@ fn freshness_cue(view: &View, short: bool) -> (String, Style) {
     (text, if overdue { t.warn() } else { t.dim() })
 }
 
+/// A piece of the roster that scrolls whole: a worker's row (with its
+/// drawer), a machine's section rule, or a section's empty state.
+struct RosterBlock {
+    /// The index of the worker's row in the visible rows.
+    row: Option<usize>,
+    lines: Vec<Content<'static>>,
+}
+
+/// The roster's rows, in one section per machine when remote second mates
+/// run on others: this machine first, then each remote machine, each under
+/// a rule with its name. A section with nothing to show says so in a line.
+fn roster_blocks(
+    view: &View,
+    rows: &[Row],
+    all: &[Row],
+    cols: &Cols,
+    sel: Option<usize>,
+    w: usize,
+    host: &str,
+) -> Vec<RosterBlock> {
+    let t = &view.theme;
+    let row_block = |i: usize| RosterBlock {
+        row: Some(i),
+        lines: roster_row(view, &rows[i], cols, Some(i) == sel, w)
+            .into_iter()
+            .map(Content::Line)
+            .collect(),
+    };
+    let note = |msg: &str| RosterBlock {
+        row: None,
+        lines: vec![Content::Line(Line::from(span(msg.to_string(), t.dim())))],
+    };
+    let filtered = |what: &str, place: &str| match view.app.filter {
+        crate::app::Filter::All => format!("  no {what}{place}"),
+        crate::app::Filter::Active => {
+            format!("  nothing active{place} (press f to change the filter)")
+        }
+        crate::app::Filter::NeedsYou => {
+            format!("  nothing needs you{place} (press f to change the filter)")
+        }
+    };
+    let machines = remote_machines(view.snap);
+    if machines.is_empty() {
+        if rows.is_empty() {
+            return vec![note(&filtered("workers in flight", ""))];
+        }
+        return (0..rows.len()).map(row_block).collect();
+    }
+    let mut out = Vec::new();
+    for m in std::iter::once(None).chain(machines.into_iter().map(Some)) {
+        let on = |r: &Row| machine_of(view.snap, r.worker) == m;
+        let total = all.iter().filter(|r| on(r)).count();
+        out.push(RosterBlock {
+            row: None,
+            lines: vec![Content::Rule(section_rule(view, m.as_deref(), total, host))],
+        });
+        let mine: Vec<usize> = (0..rows.len()).filter(|i| on(&rows[*i])).collect();
+        if mine.is_empty() {
+            out.push(note(&filtered("workers", " on this machine")));
+        }
+        out.extend(mine.into_iter().map(row_block));
+    }
+    out
+}
+
+/// The label set into a machine's section rule: `▣ fm-office · 2 workers`,
+/// and a warning when the last read of a remote machine failed.
+fn section_rule(view: &View, machine: Option<&str>, total: usize, host: &str) -> Line<'static> {
+    let t = &view.theme;
+    let name = match machine {
+        Some(m) => m.to_string(),
+        None => view
+            .snap
+            .host
+            .as_ref()
+            .map(|h| h.name.as_str())
+            .filter(|n| !n.is_empty())
+            .or(Some(host).filter(|h| !h.is_empty()))
+            .unwrap_or("this machine")
+            .to_string(),
+    };
+    let mut v = vec![
+        span(format!("{} ", t.machine()), t.title()),
+        span(name, t.bold()),
+    ];
+    if machine.is_none() {
+        v.push(span(" (this machine)", t.dim()));
+    }
+    v.push(span(
+        format!(
+            " {} {total} worker{}",
+            t.dot(),
+            if total == 1 { "" } else { "s" }
+        ),
+        t.dim(),
+    ));
+    if let Some(m) = machine {
+        let failed = view
+            .snap
+            .remotes
+            .iter()
+            .filter(|r| r.host == m)
+            .map(|r| &r.read)
+            .chain(
+                view.snap
+                    .remote_hosts
+                    .iter()
+                    .filter(|h| h.alias == m)
+                    .map(|h| &h.read),
+            )
+            .any(|r| r.error.is_some());
+        if failed {
+            v.push(span(
+                format!(" {} {} last read failed", t.dot(), t.warn_glyph()),
+                t.warn(),
+            ));
+        }
+    }
+    Line::from(v)
+}
+
 fn roster(view: &View, buf: &mut Buffer, area: Rect, host: &str) {
     let t = &view.theme;
     let w = area.width.saturating_sub(4) as usize;
@@ -950,52 +1102,44 @@ fn roster(view: &View, buf: &mut Buffer, area: Rect, host: &str) {
 
     let avail = inner_h.saturating_sub(top.len() + bottom.len());
     let sel = view.app.selected_index(&rows);
-    let blocks: Vec<Vec<Line<'static>>> = rows
-        .iter()
-        .enumerate()
-        .map(|(i, r)| roster_row(view, r, &cols, Some(i) == sel, w))
-        .collect();
-    let mut body: Vec<Line<'static>> = Vec::new();
+    let mut body: Vec<Content> = Vec::new();
     if view.snap.fleet.is_none() {
-        body.push(Line::from(span(
+        body.push(Content::Line(Line::from(span(
             "  reading the fleet (fm-fleet-snapshot.sh --json)...",
             t.dim(),
-        )));
-    } else if rows.is_empty() {
-        let msg = match view.app.filter {
-            crate::app::Filter::All => "  no workers in flight",
-            crate::app::Filter::Active => "  nothing active (press f to change the filter)",
-            crate::app::Filter::NeedsYou => "  nothing needs you (press f to change the filter)",
-        };
-        body.push(Line::from(span(msg, t.dim())));
+        ))));
     } else {
+        let blocks = roster_blocks(view, &rows, &all, &cols, sel, w, host);
         // Scroll so the selected row, with its drawer, is visible.
+        let sel_block = sel.and_then(|s| blocks.iter().position(|b| b.row == Some(s)));
         let mut start = 0;
-        if let Some(s) = sel {
-            let upto: usize = blocks[..=s].iter().map(Vec::len).sum();
+        if let Some(s) = sel_block {
+            let upto: usize = blocks[..=s].iter().map(|b| b.lines.len()).sum();
             if upto > avail {
                 let mut acc = upto;
                 while start < s && acc > avail {
-                    acc -= blocks[start].len();
+                    acc -= blocks[start].lines.len();
                     start += 1;
                 }
             }
         }
-        let mut hidden_below = 0;
+        let rows_in = |bs: &[RosterBlock]| bs.iter().filter(|b| b.row.is_some()).count();
+        let above = rows_in(&blocks[..start]);
+        let mut below = 0;
         for (i, b) in blocks.iter().enumerate().skip(start) {
-            if body.len() + b.len() <= avail {
-                body.extend(b.iter().cloned());
+            if body.len() + b.lines.len() <= avail {
+                body.extend(b.lines.iter().cloned());
             } else if body.is_empty() {
-                body.extend(b.iter().take(avail).cloned());
-                hidden_below = blocks.len() - i - 1;
+                body.extend(b.lines.iter().take(avail).cloned());
+                below = rows_in(&blocks[i + 1..]);
                 break;
             } else {
-                hidden_below = blocks.len() - i;
+                below = rows_in(&blocks[i..]);
                 break;
             }
         }
-        if hidden_below > 0 || start > 0 {
-            let note = match (start, hidden_below) {
+        if below > 0 || above > 0 {
+            let note = match (above, below) {
                 (0, n) => format!("  {n} more below"),
                 (s, 0) => format!("  {s} more above"),
                 (s, n) => format!("  {s} more above, {n} below"),
@@ -1003,12 +1147,12 @@ fn roster(view: &View, buf: &mut Buffer, area: Rect, host: &str) {
             if body.len() >= avail && !body.is_empty() {
                 body.pop();
             }
-            body.push(Line::from(span(note, t.dim())));
+            body.push(Content::Line(Line::from(span(note, t.dim()))));
         }
     }
     let pad = avail.saturating_sub(body.len());
     let mut content = top;
-    content.extend(body.into_iter().map(Content::Line));
+    content.extend(body);
     content.extend((0..pad).map(|_| Content::Line(Line::default())));
     content.extend(bottom);
 
@@ -1105,54 +1249,287 @@ fn keep_end(word: &str, w: usize) -> String {
     format!("\u{2026}{tail}")
 }
 
+/// The rows one host box takes at most: a border, then load, memory, swap,
+/// disks and pressure.
+pub(crate) const HOST_BOX_H: u16 = 7;
+
+/// The narrowest a host box gets before the boxes wrap onto another row.
+const HOST_MIN_W: u16 = 25;
+
 /// How many host boxes the host panel holds: this machine's, and one per
 /// machine a remote second mate runs on.
 pub(crate) fn host_boxes(view: &View) -> usize {
     1 + view.snap.remote_hosts.len()
 }
 
-/// The rows one host box takes.
-pub(crate) const HOST_BOX_H: u16 = 7;
+/// The host boxes on each row of a panel `w` columns wide: as many side by
+/// side as fit at [`HOST_MIN_W`], over as few rows as that allows, and the
+/// rows as even as they can be, so a fourth machine makes two rows of two
+/// rather than three and one.
+fn host_grid(n: usize, w: u16) -> Vec<usize> {
+    let n = n.max(1);
+    let fit = ((w / HOST_MIN_W) as usize).clamp(1, n);
+    let rows = n.div_ceil(fit);
+    let per = n.div_ceil(rows);
+    (0..rows).map(|r| per.min(n - r * per)).collect()
+}
 
-fn host_panel(view: &View, buf: &mut Buffer, area: Rect) {
-    let remotes = &view.snap.remote_hosts;
-    if remotes.is_empty() {
-        local_host(view, buf, area);
-        return;
-    }
-    // One box per machine: stacked when the panel is tall enough for them
-    // all, side by side otherwise.
-    let n = host_boxes(view) as u32;
-    let rects = if area.height >= HOST_BOX_H * n as u16 {
-        Layout::vertical((0..n).map(|_| Constraint::Length(HOST_BOX_H))).split(area)
+/// A host box's title, readings and right-hand title.
+struct HostBox {
+    title: Vec<Span<'static>>,
+    right: Vec<Span<'static>>,
+    lines: Vec<Content<'static>>,
+}
+
+/// Box `i` of the host panel, `w` columns wide inside its border with
+/// `free` rows for a failed read's error: this machine's at 0, then each
+/// remote machine's.
+fn host_box(view: &View, i: usize, box_w: u16, free: usize) -> HostBox {
+    let t = &view.theme;
+    let w = box_w.saturating_sub(4) as usize;
+    let trend = |name: &str| view.app.trends.get(name);
+    let (name, mark, mut lines, errors, right) = if i == 0 {
+        let lines = match &view.snap.host {
+            Some(h) => host_lines(view, h, trend(""), w),
+            None => Vec::new(),
+        };
+        let name = view
+            .snap
+            .host
+            .as_ref()
+            .map(|h| h.name.clone())
+            .filter(|n| !n.is_empty())
+            .unwrap_or_else(|| "here".into());
+        let errors: Vec<(String, String)> = tier_error(view, "host")
+            .map(|e| ("host".to_string(), e.to_string()))
+            .into_iter()
+            .collect();
+        (name, panel_mark(t, Panel::Host), lines, errors, Vec::new())
     } else {
-        Layout::horizontal((0..n).map(|_| Constraint::Ratio(1, n))).split(area)
+        let r = &view.snap.remote_hosts[i - 1];
+        let lines = match &r.host {
+            Some(h) => host_lines(view, h, trend(&r.alias), w),
+            None if r.read.error.is_none() => {
+                vec![Content::Line(fit(vec![span("not read yet", t.dim())], w))]
+            }
+            None => Vec::new(),
+        };
+        let mut errors: Vec<(String, String)> = Vec::new();
+        if let Some(e) = &r.read.error {
+            errors.push(("host".into(), e.strip_prefix("host: ").unwrap_or(e).into()));
+        }
+        for f in view.snap.remotes.iter().filter(|f| f.host == r.alias) {
+            if let Some(e) = &f.read.error {
+                errors.push((f.id.clone(), e.clone()));
+            }
+        }
+        let failed = !errors.is_empty();
+        let right = r
+            .read
+            .ok_at
+            .map(|at| timefmt::dur((view.snap.now - at).max(0)))
+            .map(|a| {
+                vec![span(
+                    format!(
+                        "{}{} {a}",
+                        if failed { t.warn_glyph() } else { "" },
+                        t.refresh()
+                    ),
+                    if failed { t.warn() } else { t.dim() },
+                )]
+            })
+            .unwrap_or_default();
+        (r.alias.clone(), "", lines, errors, right)
     };
-    local_host(view, buf, rects[0]);
-    for (r, area) in remotes.iter().zip(rects.iter().skip(1)) {
-        remote_host(view, buf, *area, r);
+    // Errors first, so a small box cuts the least needed readings instead.
+    let mut warn: Vec<Line> = Vec::new();
+    for (what, err) in &errors {
+        let free = free.saturating_sub(lines.len() + warn.len());
+        warn.extend(error_lines(view, what, err, w, free));
+    }
+    lines.splice(0..0, warn.into_iter().map(Content::Line));
+    // `HOST fm-office` when it fits beside the right-hand title, else the
+    // machine's name alone, cut only when even that does not fit.
+    let right_w = if right.is_empty() {
+        0
+    } else {
+        width_of(&right) + 3
+    };
+    let room = (box_w as usize).saturating_sub(4 + right_w);
+    let head = mark.width() + "HOST ".len();
+    let title = if head + name.width() <= room {
+        vec![
+            span(mark, t.bold()),
+            span("HOST ", t.bold()),
+            span(name, t.title()),
+        ]
+    } else {
+        vec![
+            span(mark, t.bold()),
+            span(trunc(&name, room.saturating_sub(mark.width())), t.title()),
+        ]
+    };
+    HostBox {
+        title,
+        right,
+        lines,
     }
 }
 
-/// The lines of one host reading.
-fn host_lines(view: &View, h: &Host, w: usize) -> Vec<Content<'static>> {
+/// The height a tile of the host panel wants at `box_w` columns: tile 0 is
+/// the runner panel when `runners` leads the tiles, the rest are machines.
+fn tile_height(view: &View, tile: usize, box_w: u16, runners: bool) -> u16 {
+    match tile.checked_sub(usize::from(runners)) {
+        None => HOST_BOX_H,
+        Some(b) => (host_box(view, b, box_w, 0).lines.len() as u16 + 2).clamp(3, HOST_BOX_H),
+    }
+}
+
+/// The rows the host panel needs at `w` columns: each row of tiles as tall
+/// as its fullest one. With `runners`, the runner panel is the first tile.
+pub(crate) fn host_panel_height(view: &View, w: u16, runners: bool) -> u16 {
+    let mut i = 0;
+    host_grid(host_boxes(view) + usize::from(runners), w)
+        .into_iter()
+        .map(|n| {
+            let box_w = w / n as u16;
+            let h = (i..i + n)
+                .map(|b| tile_height(view, b, box_w, runners))
+                .max()
+                .unwrap_or(3);
+            i += n;
+            h
+        })
+        .sum()
+}
+
+/// One box per machine, this one first, side by side while they fit and
+/// wrapping onto more rows as machines are added. With `runners`, the
+/// runner panel takes the first tile.
+fn host_panel(view: &View, buf: &mut Buffer, area: Rect, runners: bool) {
+    let mut i = 0;
+    let mut y = area.y;
+    for n in host_grid(host_boxes(view) + usize::from(runners), area.width) {
+        let box_w = area.width / n as u16;
+        let want = (i..i + n)
+            .map(|b| tile_height(view, b, box_w, runners))
+            .max()
+            .unwrap_or(3);
+        let h = want.min(area.bottom().saturating_sub(y));
+        if h < 3 {
+            break;
+        }
+        let row = Rect::new(area.x, y, area.width, h);
+        let rects = Layout::horizontal((0..n).map(|_| Constraint::Ratio(1, n as u32))).split(row);
+        for (b, r) in (i..i + n).zip(rects.iter()) {
+            match b.checked_sub(usize::from(runners)) {
+                None => runners::panel(view, buf, *r, false),
+                Some(m) => {
+                    let hb = host_box(view, m, r.width, r.height.saturating_sub(2) as usize);
+                    draw_box(
+                        buf,
+                        *r,
+                        &view.theme,
+                        hb.title,
+                        hb.right,
+                        view.theme.border(),
+                        hb.lines,
+                    );
+                }
+            }
+        }
+        i += n;
+        y += h;
+    }
+}
+
+/// The newest of `vals` as a sparkline `n` cells wide, scaled so `top` is
+/// full height and coloured as the gauges are; padded on the left while
+/// there are fewer readings than cells.
+fn sparkline(t: &Theme, vals: &VecDeque<f64>, n: usize, top: f64) -> Vec<Span<'static>> {
+    let marks = t.spark();
+    let shown: Vec<f64> = vals.iter().rev().take(n).rev().copied().collect();
+    // Cells with no reading yet are dots, so a sparkline still filling up
+    // does not read as a quiet machine.
+    let mut out = vec![span(t.dot().repeat(n - shown.len()), t.dim())];
+    for v in shown {
+        let level = ((v / top).clamp(0.0, 1.0) * 7.0).round() as usize;
+        out.push(span(marks[level], t.used(v.min(100.0))));
+    }
+    out
+}
+
+/// The least load per CPU, in percent, a full-height load sparkline cell
+/// stands for.
+const LOAD_SPARK_TOP: f64 = 50.0;
+
+/// Add the first of `options` that fits in `w` cells to `line`.
+fn add_fitting(line: &mut Vec<Span<'static>>, w: usize, options: Vec<Vec<Span<'static>>>) {
+    let used = width_of(line);
+    if let Some(o) = options.into_iter().find(|o| used + width_of(o) <= w) {
+        line.extend(o);
+    }
+}
+
+/// The lines of one host reading, `w` columns wide: a gauge for memory and
+/// swap, and, from the readings kept in `trend`, a sparkline of the load and,
+/// with room, of memory.
+fn host_lines(view: &View, h: &Host, trend: Option<&Trend>, w: usize) -> Vec<Content<'static>> {
     let t = &view.theme;
     let mut lines: Vec<Content> = Vec::new();
-    let n = w.saturating_sub(22).clamp(4, 16);
-    lines.push(Content::Line(fit(
-        vec![
-            span("load ", t.plain()),
-            span(format!("{:.2}", h.load[0]), t.bold()),
-            span(format!(" {:.2} {:.2}", h.load[1], h.load[2]), t.dim()),
-            span(format!("  {} cpu", h.cpus), t.dim()),
-        ],
+    // The gauge and sparkline columns line up down the box.
+    // A wide box gives its gauges more cells, and memory's sparkline the rest.
+    let n = if w >= 48 {
+        ((w - 21) * 2 / 3).clamp(14, 24)
+    } else {
+        w.saturating_sub(21).clamp(4, 14)
+    };
+    let empty = VecDeque::new();
+    let loads = trend.map_or(&empty, |tr| &tr.load);
+    let per_cpu = h.load[0] * 100.0 / h.cpus.max(1) as f64;
+    let mut l = vec![span("load ", t.plain())];
+    // Scaled to the busiest reading, but never so far that a quiet machine's
+    // small wobbles fill the cells: full height is at least half its CPUs.
+    let top = loads.iter().copied().fold(LOAD_SPARK_TOP, f64::max);
+    l.extend(sparkline(t, loads, n, top));
+    l.push(span(
+        format!(" {:>4.2}", h.load[0]),
+        t.used(per_cpu).add_modifier(ratatui::style::Modifier::BOLD),
+    ));
+    add_fitting(
+        &mut l,
         w,
-    )));
+        vec![
+            vec![span(
+                format!(" {:.2} {:.2}  {} cpu", h.load[1], h.load[2], h.cpus),
+                t.dim(),
+            )],
+            vec![span(format!(" {:.2}  {} cpu", h.load[1], h.cpus), t.dim())],
+            vec![span(format!("  {} cpu", h.cpus), t.dim())],
+            vec![span(format!(" /{}", h.cpus), t.dim())],
+        ],
+    );
+    lines.push(Content::Line(fit(l, w)));
     let mem = h.mem_used_pct();
     let mut l = vec![span("mem  ", t.plain())];
     l.extend(bar(t, mem, n, t.used(mem)));
     l.push(span(format!(" {:>3.0}%", mem), t.plain()));
-    l.push(span(format!(" {} avail", gib(h.mem_available)), t.dim()));
+    let avail = gib(h.mem_available);
+    add_fitting(
+        &mut l,
+        w,
+        vec![
+            vec![span(format!(" {avail} avail"), t.dim())],
+            vec![span(format!(" {avail}"), t.dim())],
+        ],
+    );
+    if let Some(tr) = trend.filter(|tr| tr.mem.len() > 1) {
+        let room = w.saturating_sub(width_of(&l) + 2);
+        if room >= 6 {
+            l.push(span("  ", Style::new()));
+            l.extend(sparkline(t, &tr.mem, room.min(16).min(tr.mem.len()), 100.0));
+        }
+    }
     lines.push(Content::Line(fit(l, w)));
     if h.swap_total > 0 {
         let swap = h.swap_used_pct();
@@ -1163,119 +1540,42 @@ fn host_lines(view: &View, h: &Host, w: usize) -> Vec<Content<'static>> {
             format!(" {:>3.0}%{warn}", swap),
             if swap >= 50.0 { t.warn() } else { t.plain() },
         ));
-        l.push(span(format!(" {} free", gib(h.swap_free)), t.dim()));
+        let free = gib(h.swap_free);
+        add_fitting(
+            &mut l,
+            w,
+            vec![
+                vec![span(format!(" {free} free"), t.dim())],
+                vec![span(format!(" {free}"), t.dim())],
+            ],
+        );
         lines.push(Content::Line(fit(l, w)));
     }
     let mut d = vec![span("disk", t.plain())];
     for (i, disk) in h.disks.iter().enumerate() {
         let gap = if i == 0 { " " } else { "  " };
+        d.push(span(format!("{gap}{} ", disk.mount), t.plain()));
         d.push(span(
-            format!("{gap}{} {:.0}%", disk.mount, disk.used_pct),
+            format!("{:.0}%", disk.used_pct),
             t.used(disk.used_pct),
         ));
     }
     lines.push(Content::Line(fit(d, w)));
     if h.psi_mem.is_some() || h.psi_cpu.is_some() {
-        lines.push(Content::Line(fit(
-            vec![
-                span("psi ", t.plain()),
-                span(
-                    format!(
-                        " mem {:.1}%  cpu {:.1}%",
-                        h.psi_mem.unwrap_or(0.0),
-                        h.psi_cpu.unwrap_or(0.0)
-                    ),
-                    t.dim(),
-                ),
-            ],
+        let (m, c) = (h.psi_mem.unwrap_or(0.0), h.psi_cpu.unwrap_or(0.0));
+        let mut l = vec![span("psi ", t.plain())];
+        add_fitting(
+            &mut l,
             w,
-        )));
+            vec![
+                vec![span(format!(" mem {m:.1}%  cpu {c:.1}%"), t.dim())],
+                vec![span(format!(" mem {m:.1}% cpu {c:.1}%"), t.dim())],
+                vec![span(format!(" m {m:.1}% c {c:.1}%"), t.dim())],
+            ],
+        );
+        lines.push(Content::Line(fit(l, w)));
     }
     lines
-}
-
-fn local_host(view: &View, buf: &mut Buffer, area: Rect) {
-    let t = &view.theme;
-    let w = area.width.saturating_sub(4) as usize;
-    let rows = area.height.saturating_sub(2) as usize;
-    let mut lines = match &view.snap.host {
-        Some(h) => host_lines(view, h, w),
-        None => Vec::new(),
-    };
-    // First, so a small panel cuts the least needed readings instead.
-    let errors = tier_error_lines(view, "host", w, rows.saturating_sub(lines.len()));
-    lines.splice(0..0, errors.into_iter().map(Content::Line));
-    let mut title = vec![
-        span(panel_mark(t, Panel::Host), t.bold()),
-        span("HOST", t.bold()),
-    ];
-    // Beside a remote machine's box, say which machine this one is.
-    if !view.snap.remote_hosts.is_empty() {
-        let name = view
-            .snap
-            .host
-            .as_ref()
-            .map(|h| h.name.as_str())
-            .filter(|n| !n.is_empty())
-            .unwrap_or("here");
-        title.push(span(format!(" {name}"), t.bold()));
-    }
-    draw_box(buf, area, t, title, vec![], t.border(), lines);
-}
-
-/// A remote machine's box: its last good reading, how old that is, and why
-/// the last read of it or of its second mates' fleets failed.
-fn remote_host(view: &View, buf: &mut Buffer, area: Rect, r: &RemoteHost) {
-    let t = &view.theme;
-    let w = area.width.saturating_sub(4) as usize;
-    let rows = area.height.saturating_sub(2) as usize;
-    let mut lines = match &r.host {
-        Some(h) => host_lines(view, h, w),
-        None if r.read.error.is_none() => {
-            vec![Content::Line(fit(vec![span("not read yet", t.dim())], w))]
-        }
-        None => Vec::new(),
-    };
-    let mut errors: Vec<(String, &str)> = Vec::new();
-    if let Some(e) = &r.read.error {
-        errors.push(("host".into(), e.strip_prefix("host: ").unwrap_or(e)));
-    }
-    for f in view.snap.remotes.iter().filter(|f| f.host == r.alias) {
-        if let Some(e) = &f.read.error {
-            errors.push((f.id.clone(), e));
-        }
-    }
-    let mut warn: Vec<Line> = Vec::new();
-    for (what, err) in &errors {
-        let free = rows.saturating_sub(lines.len() + warn.len());
-        warn.extend(error_lines(view, what, err, w, free));
-    }
-    lines.splice(0..0, warn.into_iter().map(Content::Line));
-    let failed = !errors.is_empty();
-    let age = r
-        .read
-        .ok_at
-        .map(|at| timefmt::dur((view.snap.now - at).max(0)));
-    let right = match age {
-        Some(a) => vec![span(
-            format!(
-                "{}{} {a}",
-                if failed { t.warn_glyph() } else { "" },
-                t.refresh()
-            ),
-            if failed { t.warn() } else { t.dim() },
-        )],
-        None => vec![],
-    };
-    draw_box(
-        buf,
-        area,
-        t,
-        vec![span("HOST ", t.bold()), span(r.alias.clone(), t.bold())],
-        right,
-        t.border(),
-        lines,
-    );
 }
 
 /// The usage windows the settings do not hide.
@@ -1301,121 +1601,200 @@ fn panel_mark(t: &Theme, p: Panel) -> &'static str {
 /// a projection made from so little use mean nothing.
 const COARSE_PROJECTION_BELOW: f64 = 20.0;
 
-fn usage_panel(view: &View, buf: &mut Buffer, area: Rect) {
+/// The most rows the usage strip takes.
+const USAGE_ROWS: usize = 2;
+
+/// The label cap and gauge width of a usage strip item at detail `level`:
+/// 0 is the fullest; each level after it is leaner, and 3 is the label and
+/// percent alone.
+fn usage_level(level: u8) -> (usize, usize) {
+    match level {
+        0 => (22, 8),
+        1 => (14, 6),
+        2 => (10, 5),
+        _ => (10, 0),
+    }
+}
+
+/// What follows a usage window's percent at `level`: when it runs out, for
+/// one spent faster than its clock, else when it resets.
+fn usage_tail(view: &View, win: &crate::model::QuotaWindow, level: u8) -> Option<(String, Style)> {
     let t = &view.theme;
-    let w = area.width.saturating_sub(4) as usize;
-    let rows = area.height.saturating_sub(2) as usize;
-    let q = shown_usage(view);
+    let now = view.snap.now;
+    // quota-axi reports whole percents, so with little of the window used
+    // its projection is only good to the hour: `out ~Fri 12:00`.
+    let out = win.runs_out_at.map(|o| {
+        if win.pct_used < COARSE_PROJECTION_BELOW {
+            format!(
+                " out ~{}",
+                timefmt::short_when(timefmt::nearest_hour(o), now)
+            )
+        } else {
+            format!(" out {}", timefmt::short_when(o, now))
+        }
+    });
+    match (out, win.resets_at) {
+        (Some(o), _) if level <= 2 => Some((o, t.warn())),
+        (None, Some(r)) if level <= 1 => Some((
+            format!(" {}{}", t.refresh(), timefmt::short_when(r, now)),
+            t.dim(),
+        )),
+        _ => None,
+    }
+}
+
+/// One usage window for the strip at detail `level`: its label, gauge and
+/// percent, then when it runs out or resets where the level has room.
+fn usage_item(
+    view: &View,
+    win: &crate::model::QuotaWindow,
+    label: &str,
+    level: u8,
+) -> Vec<Span<'static>> {
+    let t = &view.theme;
+    let (cap, n) = usage_level(level);
+    let mut v = vec![span(format!("{} ", trunc(label, cap)), t.plain())];
+    if n > 0 {
+        v.extend(bar(t, win.pct_used, n, t.used(win.pct_used)));
+        v.push(span(" ", Style::new()));
+    }
+    // Spent faster than its clock runs: it will run out before reset.
+    if win.short {
+        v.push(span(format!("{:.0}%", win.pct_used), t.warn()));
+        v.push(span(t.warn_glyph(), t.warn()));
+    } else {
+        v.push(span(format!("{:.0}%", win.pct_used), t.bold()));
+    }
+    if let Some((text, style)) = usage_tail(view, win, level) {
+        v.push(span(text, style));
+    }
+    v
+}
+
+/// The usage strip along the bottom edge: every shown window on one or two
+/// rows, as full as the width lets them all be. Each provider's windows sit
+/// together after its name, most used first, and the provider with the most
+/// used window leads, so a nearly spent one is never cut off. Quota is
+/// shared by every machine, so there is one strip however many there are.
+pub(crate) fn usage_lines(view: &View, w: usize) -> Vec<Line<'static>> {
+    let t = &view.theme;
+    let mut q = shown_usage(view);
     let hidden = view.snap.quota.len() - q.len();
-    let one_provider = q
-        .iter()
-        .all(|x| x.provider == q.first().map(|f| f.provider.clone()).unwrap_or_default());
-    let mut lines: Vec<Content> = Vec::new();
+    let head = vec![
+        span(format!(" {}", panel_mark(t, Panel::Usage)), t.bold()),
+        span("USAGE ", t.title()),
+    ];
+    let cont = vec![span(" ".repeat(width_of(&head)), Style::new())];
     if q.is_empty() {
         let msg = match view.snap.fresh.get("quota").and_then(|f| f.error.clone()) {
-            Some(e) => trunc(&e, w),
-            None if hidden > 0 => "every usage window is hidden".into(),
-            None => "no usage windows reported".into(),
+            Some(e) => (e, t.warn()),
+            None if hidden > 0 => ("every usage window is hidden".into(), t.dim()),
+            None => ("no usage windows reported".into(), t.dim()),
         };
-        lines.push(Content::Line(Line::from(span(msg, t.dim()))));
+        let mut l = head;
+        l.push(span(msg.0, msg.1));
+        return vec![fit(l, w)];
     }
-    // Most-used windows first, so a nearly spent one is never cut off.
-    let mut q = q;
-    q.sort_by(|a, b| b.pct_used.total_cmp(&a.pct_used));
-    let n = 6;
-    let with_reset = w >= 44;
-    // `  ↻ Sat 02:00`, or `  out Fri 12:18` for a window that runs out
-    // first. quota-axi reports whole percents, so with little of the window
-    // used its projection is only good to the hour: `  out ~Fri 12:00`.
-    let out_at = |win: &crate::model::QuotaWindow| {
-        win.runs_out_at.map(|o| {
-            if win.pct_used < COARSE_PROJECTION_BELOW {
-                format!(
-                    "  out ~{}",
-                    timefmt::short_when(timefmt::nearest_hour(o), view.snap.now)
-                )
+    let mut most: std::collections::BTreeMap<String, f64> = Default::default();
+    for x in &q {
+        let m = most.entry(x.provider.clone()).or_insert(f64::MIN);
+        *m = m.max(x.pct_used);
+    }
+    let most = |p: &str| most.get(p).copied().unwrap_or_default();
+    q.sort_by(|a, b| {
+        most(&b.provider)
+            .total_cmp(&most(&a.provider))
+            .then_with(|| a.provider.cmp(&b.provider))
+            .then_with(|| b.pct_used.total_cmp(&a.pct_used))
+    });
+    let one_provider = q.iter().all(|x| x.provider == q[0].provider);
+    // Each item, and whether it starts its provider's group.
+    let items_at = |level: u8| -> Vec<(bool, Vec<Span<'static>>)> {
+        q.iter()
+            .enumerate()
+            .map(|(i, win)| {
+                let first = i == 0 || q[i - 1].provider != win.provider;
+                let mut v = Vec::new();
+                if first && !one_provider {
+                    v.push(span(format!("{} ", win.provider), t.dim()));
+                }
+                v.extend(usage_item(view, win, &win.label, level));
+                (first, v)
+            })
+            .collect()
+    };
+    let tail = (hidden > 0).then(|| (true, vec![span(format!("+{hidden} hidden"), t.dim())]));
+    let group_sep = span(format!(" {} ", t.divider()), t.border());
+    let item_sep = span("  ", Style::new());
+    // Lay items out over rows, a new provider's group starting a row when
+    // there is one to spare; None when they need more than `rows`.
+    let lay = |items: &[(bool, Vec<Span<'static>>)], rows: usize| -> Option<Vec<Line<'static>>> {
+        let groups = items.iter().filter(|(first, _)| *first).count();
+        let mut lines: Vec<Vec<Span<'static>>> = vec![head.clone()];
+        let mut empty = true;
+        for (first, item) in items {
+            let sep = if *first { &group_sep } else { &item_sep };
+            let spare = rows > lines.len() && groups <= rows;
+            let cur = lines.last_mut().unwrap();
+            let fits = width_of(cur) + sep.content.width() + width_of(item) <= w;
+            if !empty && (!fits || (*first && spare)) {
+                if lines.len() == rows {
+                    return None;
+                }
+                let mut next = cont.clone();
+                next.extend(item.iter().cloned());
+                lines.push(next);
             } else {
-                format!("  out {}", timefmt::short_when(o, view.snap.now))
+                if !empty {
+                    cur.push(sep.clone());
+                }
+                cur.extend(item.iter().cloned());
             }
-        })
-    };
-    let reset_w = q
-        .iter()
-        .take(rows)
-        .filter_map(|w| out_at(w))
-        .map(|o| o.width())
-        .max()
-        .unwrap_or(0)
-        .max(13);
-    let ahead = |w: &crate::model::QuotaWindow| w.short;
-    // A column for the mark of a window that will run out, when one does.
-    let mark_w = usize::from(q.iter().take(rows).any(|w| ahead(w)));
-    let label_w = w
-        .saturating_sub(n + 6 + mark_w + if with_reset { reset_w } else { 0 })
-        .clamp(6, 24);
-    let shown = if q.len() > rows {
-        rows.saturating_sub(1)
-    } else {
-        q.len()
-    };
-    for win in q.iter().take(shown) {
-        let label = if one_provider {
-            win.label.clone()
-        } else {
-            format!("{} {}", win.provider, win.label)
-        };
-        let mut l = vec![
-            span(rpad(&label, label_w), t.plain()),
-            span(" ", Style::new()),
-        ];
-        l.extend(bar(t, win.pct_used, n, t.used(win.pct_used)));
-        // Spent faster than its clock runs: it will run out before reset.
-        // The mark follows the number, as the host panel's warnings do.
-        if ahead(win) {
-            l.push(span(format!(" {:>3.0}%", win.pct_used), t.warn()));
-            l.push(span(t.warn_glyph(), t.warn()));
-        } else {
-            l.push(span(format!(" {:>3.0}%", win.pct_used), t.plain()));
-            if mark_w > 0 {
-                l.push(span(" ", Style::new()));
+            if width_of(lines.last().unwrap()) > w {
+                return None;
             }
+            empty = false;
         }
-        if let (Some(o), true) = (out_at(win), with_reset) {
-            l.push(span(o, t.warn()));
-        } else if let (Some(r), true) = (win.resets_at, with_reset) {
-            l.push(span(
-                format!(
-                    "  {} {}",
-                    t.refresh(),
-                    timefmt::short_when(r, view.snap.now)
-                ),
-                t.dim(),
-            ));
+        Some(lines.into_iter().map(Line::from).collect())
+    };
+    for (level, rows) in [
+        (0, 1),
+        (1, 1),
+        (0, 2),
+        (1, 2),
+        (2, 1),
+        (2, 2),
+        (3, 1),
+        (3, 2),
+    ] {
+        let mut items = items_at(level);
+        items.extend(tail.clone());
+        if let Some(lines) = lay(&items, rows.min(USAGE_ROWS)) {
+            return lines;
         }
-        lines.push(Content::Line(fit(l, w)));
     }
-    if q.len() > shown {
-        lines.push(Content::Line(Line::from(span(
-            format!("+{} more windows", q.len() - shown),
-            t.dim(),
-        ))));
+    // Too many for even the leanest form: as many as fit, then a count.
+    let items = items_at(3);
+    for keep in (0..items.len()).rev() {
+        let mut some = items[..keep].to_vec();
+        let more = items.len() - keep + hidden;
+        some.push((false, vec![span(format!("+{more} more"), t.dim())]));
+        if let Some(lines) = lay(&some, USAGE_ROWS) {
+            return lines;
+        }
     }
-    draw_box(
-        buf,
-        area,
-        t,
-        vec![
-            span(panel_mark(t, Panel::Usage), t.bold()),
-            span("USAGE", t.bold()),
-        ],
-        if hidden > 0 {
-            vec![span(format!("{hidden} hidden"), t.dim())]
-        } else {
-            vec![]
-        },
-        t.border(),
-        lines,
-    );
+    vec![fit(head, w)]
+}
+
+/// Draw the usage strip.
+fn usage_strip(view: &View, buf: &mut Buffer, area: Rect) {
+    for (i, l) in usage_lines(view, area.width as usize).iter().enumerate() {
+        let y = area.y + i as u16;
+        if y >= area.bottom() {
+            break;
+        }
+        buf.set_line(area.x, y, l, area.width);
+    }
 }
 
 /// Backlog items held for the captain, oldest first (wide layout only).
@@ -1533,9 +1912,11 @@ fn footer(view: &View, buf: &mut Buffer, area: Rect) {
     if view.app.paused {
         right.push(span("PAUSED  ", t.warn()));
     }
+    // A panel hidden by default (the runners) is not news.
+    let default = crate::config::Settings::default();
     let hidden: Vec<String> = Panel::ALL
         .into_iter()
-        .filter(|p| !view.app.settings.shown(*p))
+        .filter(|p| !view.app.settings.shown(*p) && default.shown(*p))
         .map(|p| {
             if t.ascii {
                 format!("{}:{}", p.key(), p.name())
@@ -1774,16 +2155,35 @@ fn draw_panel(view: &View, buf: &mut Buffer, p: Panel, r: Rect, host: &str, with
     match p {
         Panel::Roster => roster(view, buf, r, host),
         Panel::Runners => runners::panel(view, buf, r, with_jobs),
-        Panel::Host => host_panel(view, buf, r),
-        Panel::Usage => usage_panel(view, buf, r),
+        Panel::Host => host_panel(view, buf, r, false),
+        Panel::Usage => usage_strip(view, buf, r),
         Panel::Held => held_panel(view, buf, r),
     }
 }
+
+/// The fewest rows the roster keeps below 140 columns before the panels
+/// under it give way.
+const ROSTER_MIN: u16 = 14;
+
+/// The rows the runner panel takes under the roster without host boxes.
+const RUNNERS_H: u16 = 7;
 
 /// Render into any buffer (used by the TestBackend snapshot tests).
 pub fn render(buf: &mut Buffer, area: Rect, view: &View, host: &str) {
     let [main, foot] = Layout::vertical([Constraint::Min(6), Constraint::Length(1)]).areas(area);
     let settings = &view.app.settings;
+    // Usage is a strip along the bottom edge, above the footer, the whole
+    // width in every layout.
+    let usage_h = if settings.shown(Panel::Usage) && main.height >= 12 {
+        usage_lines(view, main.width as usize).len() as u16
+    } else {
+        0
+    };
+    let [main, strip] =
+        Layout::vertical([Constraint::Min(0), Constraint::Length(usage_h)]).areas(main);
+    if usage_h > 0 {
+        usage_strip(view, buf, strip);
+    }
     let wide = area.width >= WIDE;
     let roster_shown = settings.shown(Panel::Roster);
     // Where the options menu may sit: over a panel it covers whole, never
@@ -1794,44 +2194,57 @@ pub fn render(buf: &mut Buffer, area: Rect, view: &View, host: &str) {
     let side: Vec<Panel> = Panel::ALL[1..]
         .iter()
         .copied()
-        .filter(|p| settings.shown(*p) && (wide || *p != Panel::Held || !roster_shown))
+        .filter(|p| {
+            settings.shown(*p) && *p != Panel::Usage && (wide || *p != Panel::Held || !roster_shown)
+        })
         .collect();
     if roster_shown && side.is_empty() {
         roster(view, buf, main, host);
     } else if roster_shown && wide {
         let [left, right] =
-            Layout::horizontal([Constraint::Min(60), Constraint::Length(RIGHT_COL)]).areas(main);
+            Layout::horizontal([Constraint::Min(60), Constraint::Length(right_col(view))])
+                .areas(main);
         roster(view, buf, left, host);
         stack(view, buf, right, &side, host);
         menu_area = left;
     } else if roster_shown {
-        let panels_h = if main.height >= 22 { 7 } else { 0 };
-        let [roster_area, panels] =
-            Layout::vertical([Constraint::Min(6), Constraint::Length(panels_h)]).areas(main);
+        // Under the roster, while it keeps its rows: the host boxes, with
+        // the runner panel as their first tile when it is shown.
+        let room = main.height.saturating_sub(ROSTER_MIN);
+        let with_runners = side.contains(&Panel::Runners);
+        let band = if side.contains(&Panel::Host) {
+            [with_runners, false]
+                .into_iter()
+                .map(|r| (r, host_panel_height(view, main.width, r)))
+                .find(|(_, h)| *h <= room)
+        } else {
+            None
+        };
+        let band_h = match band {
+            Some((_, h)) => h,
+            None if with_runners && RUNNERS_H <= room => RUNNERS_H,
+            None => 0,
+        };
+        let [roster_area, band_area] =
+            Layout::vertical([Constraint::Min(ROSTER_MIN), Constraint::Length(band_h)]).areas(main);
         roster(view, buf, roster_area, host);
         menu_area = roster_area;
-        if panels_h > 0 {
-            // The host panel takes a share for each machine it shows.
-            let share = |p: &Panel| match p {
-                Panel::Host => host_boxes(view) as u32,
-                _ => 1,
-            };
-            let n: u32 = side.iter().map(share).sum();
-            let rects = Layout::horizontal(side.iter().map(|p| Constraint::Ratio(share(p), n)))
-                .split(panels);
-            for (p, r) in side.iter().zip(rects.iter()) {
-                draw_panel(view, buf, *p, *r, host, false);
-            }
+        match band {
+            Some((runners, _)) => host_panel(view, buf, band_area, runners),
+            None if band_h > 0 => runners::panel(view, buf, band_area, false),
+            None => {}
         }
     } else if side.is_empty() {
-        let msg = trunc(
-            "every panel is hidden: press 1-5 to show one, or o for options",
-            main.width as usize,
-        );
+        let msg = if settings.shown(Panel::Usage) {
+            "every panel but usage is hidden: press 1-5 to show one, or o for options"
+        } else {
+            "every panel is hidden: press 1-5 to show one, or o for options"
+        };
+        let msg = trunc(msg, main.width as usize);
         let x = main.x + main.width.saturating_sub(msg.width() as u16) / 2;
         buf.set_string(x, main.y + main.height / 2, msg, view.theme.dim());
     } else if wide {
-        // Lists (runners, held calls) on the left, gauges (host, usage) on the right.
+        // Lists (runners, held calls) on the left, the host boxes on the right.
         let (lists, gauges): (Vec<Panel>, Vec<Panel>) = side
             .iter()
             .partition(|p| matches!(p, Panel::Runners | Panel::Held));
@@ -1872,12 +2285,11 @@ fn stack(view: &View, buf: &mut Buffer, col: Rect, panels: &[Panel], host: &str)
         .find(|p| panels.contains(p))
         .or(panels.last().copied());
     let runner_h = runners::wide_height(view, col.width);
-    let usage_h = (shown_usage(view).len().max(1) + 2) as u16;
     let heights = panels.iter().map(|p| match p {
         _ if Some(*p) == filler => Constraint::Min(0),
         Panel::Runners => Constraint::Length(runner_h.min(col.height / 2).max(3)),
-        Panel::Host => Constraint::Length(HOST_BOX_H * host_boxes(view) as u16),
-        Panel::Usage => Constraint::Length(usage_h),
+        Panel::Host => Constraint::Length(host_panel_height(view, col.width, false)),
+        Panel::Usage => Constraint::Length(usage_lines(view, col.width as usize).len() as u16),
         Panel::Roster | Panel::Held => Constraint::Min(0),
     });
     let rects = Layout::vertical(heights).split(col);

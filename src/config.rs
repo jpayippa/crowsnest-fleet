@@ -306,7 +306,9 @@ impl Default for Settings {
     fn default() -> Self {
         let runner = RunnerThresholds::default();
         Settings {
-            hidden_panels: BTreeSet::new(),
+            // Most fleets have no self-hosted runners: their panel is
+            // there to show with its key or the options menu.
+            hidden_panels: BTreeSet::from([Panel::Runners]),
             hidden_usage: BTreeSet::new(),
             stale_minutes: 30,
             parked_minutes: (Thresholds::DEFAULT_PARKED_SECS / 60) as u64,
@@ -523,6 +525,9 @@ pub fn parse(text: &str) -> Loaded {
                     if key != "hidden" {
                         problems.push(unknown(name, key));
                     } else {
+                        // The list says every hidden panel, the default
+                        // ones included: `hidden = []` shows them all.
+                        s.hidden_panels.clear();
                         names(item, "panels.hidden", problems, |n, problems| {
                             match Panel::from_name(&n) {
                                 Some(p) => {
@@ -916,6 +921,20 @@ mod tests {
     }
 
     #[test]
+    fn the_runner_panel_is_hidden_unless_the_file_lists_otherwise() {
+        assert!(!Settings::default().shown(Panel::Runners));
+        assert!(
+            !parse("[thresholds]\nstale_minutes = 45\n")
+                .settings
+                .shown(Panel::Runners)
+        );
+        let all = parse("[panels]\nhidden = []\n").settings;
+        assert!(all.shown(Panel::Runners), "an empty list shows every panel");
+        let host = parse("[panels]\nhidden = [\"host\"]\n").settings;
+        assert!(host.shown(Panel::Runners) && !host.shown(Panel::Host));
+    }
+
+    #[test]
     fn a_new_file_has_every_key() {
         let d = Settings::default();
         let text = render(None, &d, &d).unwrap();
@@ -923,7 +942,10 @@ mod tests {
         for s in Setting::ALL {
             assert!(text.contains(&format!("\n{} = ", s.key())), "{text}");
         }
-        assert!(text.contains("\n\n[panels]\nhidden = []\n"), "{text}");
+        assert!(
+            text.contains("\n\n[panels]\nhidden = [\"runners\"]\n"),
+            "{text}"
+        );
         assert!(
             text.contains("\n[runners]\nprocesses = true\nroots = []\nnames = []\nunits = {}\n"),
             "{text}"
@@ -985,7 +1007,7 @@ mod tests {
     #[test]
     fn save_keeps_a_comment_only_file_on_top() {
         let mut s = Settings::default();
-        s.hidden_panels.insert(Panel::Runners);
+        s.hidden_panels.insert(Panel::Held);
         let text = render(
             Some("# crowsnest, by hand\n# stale_minutes = 45\n"),
             &Settings::default(),
@@ -994,7 +1016,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             text,
-            "# crowsnest, by hand\n# stale_minutes = 45\n\n[panels]\nhidden = [\"runners\"]\n"
+            "# crowsnest, by hand\n# stale_minutes = 45\n\n[panels]\nhidden = [\"runners\", \"held\"]\n"
         );
         assert_eq!(parse(&text).settings, s);
     }
