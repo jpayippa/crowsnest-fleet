@@ -169,6 +169,9 @@ pub struct App {
     changes: BTreeMap<String, Seen>,
     /// A fleet reading has been observed: later new rows are changes.
     seeded: bool,
+    /// The remote second mates whose own fleet had been read at the last
+    /// observation: later new rows under them are changes.
+    met_remotes: BTreeSet<String>,
 }
 
 /// A fleet read older than this is overdue, at the default fleet interval.
@@ -214,6 +217,7 @@ impl App {
             read_overdue_secs: DEFAULT_READ_OVERDUE_SECS,
             changes: BTreeMap::new(),
             seeded: false,
+            met_remotes: BTreeSet::new(),
         };
         app.sync();
         app
@@ -228,10 +232,14 @@ impl App {
             return;
         }
         let rows = all_rows(snap, &self.thresholds);
-        // On the first reading rows are only being met, not changing.
-        let known = self.seeded;
         let mut seen = BTreeMap::new();
         for r in &rows {
+            // On the first reading of a fleet, the local one or a remote
+            // second mate's, rows are only being met, not changing.
+            let known = match &r.worker.parent {
+                Some(p) if r.worker.is_remote_child() => self.met_remotes.contains(p),
+                _ => self.seeded,
+            };
             let fingerprint = fingerprint(r);
             let id = &r.worker.key();
             let entry = match self.changes.remove(id) {
@@ -256,6 +264,12 @@ impl App {
         }
         self.changes = seen;
         self.seeded = true;
+        self.met_remotes = snap
+            .remotes
+            .iter()
+            .filter(|r| r.fleet.is_some())
+            .map(|r| r.id.clone())
+            .collect();
     }
 
     /// Seconds since this worker's row last changed, as of `now`.
@@ -865,6 +879,59 @@ mod tests {
         // Each is dated by its own reading.
         assert_eq!(app.changed_ago("office/b-work", s.now), Some(60));
         assert_eq!(app.changed_ago("b-work", s.now), None);
+    }
+
+    #[test]
+    fn a_remote_read_after_the_local_fleet_is_met_not_changed() {
+        let mut s = snap();
+        s.now = 1_000_000;
+        s.fleet.as_mut().unwrap().workers.push(Worker {
+            id: "office".into(),
+            kind: "secondmate".into(),
+            fm_state: "no_active_work".into(),
+            ..Default::default()
+        });
+        let mut app = App::default();
+        // The local fleet is read first; the remote tier has not read yet.
+        app.observe(&s);
+        // Its first read finds a worker whose row last changed 20m ago.
+        s.now += 5;
+        let remote = |id: &str, at: i64| Worker {
+            id: id.into(),
+            fm_state: "working".into(),
+            parent: Some("office".into()),
+            host: Some("fm-office".into()),
+            last_event: Some(crate::model::LastEvent {
+                at: Some(at),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let office = s.fleet.as_ref().unwrap().workers.len() - 1;
+        s.fleet
+            .as_mut()
+            .unwrap()
+            .workers
+            .insert(office + 1, remote("fix", s.now - 20 * 60));
+        s.remotes = vec![crate::model::RemoteFleet {
+            id: "office".into(),
+            host: "fm-office".into(),
+            fleet: Some(Fleet::default()),
+            ..Default::default()
+        }];
+        app.observe(&s);
+        assert_eq!(app.changed_ago("office/fix", s.now), Some(20 * 60));
+        assert_eq!(app.last_change_ago(s.now), Some(20 * 60));
+        // A worker that turns up on a later read of the same remote is new.
+        s.now += 30;
+        s.fleet
+            .as_mut()
+            .unwrap()
+            .workers
+            .insert(office + 1, remote("next", s.now - 3600));
+        app.observe(&s);
+        assert_eq!(app.changed_ago("office/next", s.now), Some(0));
+        assert_eq!(app.changed_ago("office/fix", s.now), Some(20 * 60 + 30));
     }
 
     #[test]

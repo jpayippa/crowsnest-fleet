@@ -13,7 +13,7 @@
 //! Agent usage is shared between the machines, so it is never read remotely.
 //! A remote that cannot be reached keeps its last good data.
 
-use crate::exec::{REMOTE_PART, ReadCommand};
+use crate::exec::{REMOTE_PART, ReadCommand, valid_remote_path};
 use crate::model::{
     Disk, Fleet, Freshness, Host, RemoteFleet, RemoteHost, RemoteSecondmate, Worker,
 };
@@ -48,7 +48,8 @@ pub fn read_host(alias: &str, paths: &[String]) -> HostRead {
 
 /// The machines the remote second mates run on, each once, with the paths
 /// whose filesystems its box shows: every second mate's home and code root
-/// on it (besides `/`, which is always shown).
+/// on it (besides `/`, which is always shown) that is safe to quote into
+/// the remote read.
 pub fn machines(registry: &[RemoteSecondmate]) -> Vec<(String, Vec<String>)> {
     let mut out: Vec<(String, Vec<String>)> = Vec::new();
     for r in registry {
@@ -60,7 +61,7 @@ pub fn machines(registry: &[RemoteSecondmate]) -> Vec<(String, Vec<String>)> {
             }
         };
         for p in [&r.home, &r.root] {
-            if !out[i].1.contains(p) {
+            if valid_remote_path(p) && !out[i].1.contains(p) {
                 out[i].1.push(p.clone());
             }
         }
@@ -403,8 +404,24 @@ mod tests {
             root: "/opt/fm".into(),
             home: "/opt/fm-home".into(),
         });
+        // A path fm-on.sh accepts but that cannot be quoted into the read is
+        // left out of the machine's disks, not the machine.
+        reg.push(RemoteSecondmate {
+            id: "spaced".into(),
+            host: "fm-rack".into(),
+            root: "/opt/fm".into(),
+            home: "/opt/fm homes/it's".into(),
+        });
+        let found = machines(&reg);
+        for (alias, paths) in &found {
+            let read = ReadCommand::RemoteHost {
+                alias: alias.clone(),
+                paths: paths.clone(),
+            };
+            assert!(read.invocation().is_ok(), "{alias}: {paths:?}");
+        }
         assert_eq!(
-            machines(&reg),
+            found,
             vec![
                 (
                     "fm-office".to_string(),

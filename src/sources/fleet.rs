@@ -2,7 +2,7 @@
 //! `fm-fleet-snapshot.v1`). This is firstmate's documented machine contract;
 //! crowsnest never reads firstmate's state files directly.
 
-use crate::exec::{valid_remote_path as safe_remote_path, valid_route as safe_name};
+use crate::exec::valid_route as safe_name;
 use crate::model::{Fleet, HeldCall, LastEvent, RemoteSecondmate, Worker};
 use crate::timefmt;
 use serde::Deserialize;
@@ -363,14 +363,23 @@ fn remote_secondmate(r: &RegistryRecord) -> Option<RemoteSecondmate> {
         return None;
     }
     let host = r.host.clone().filter(|h| safe_name(h))?;
-    let root = r.root.clone().filter(|p| safe_remote_path(p))?;
-    let home = r.home.clone().filter(|p| safe_remote_path(p))?;
+    let root = r.root.clone().filter(|p| fm_on_path(p))?;
+    let home = r.home.clone().filter(|p| fm_on_path(p))?;
     Some(RemoteSecondmate {
         id: r.id.clone(),
         host,
         root,
         home,
     })
+}
+
+/// A remote path as `fm-on.sh` accepts one: absolute, with no traversal,
+/// no empty components and no control characters.
+fn fm_on_path(p: &str) -> bool {
+    p.starts_with('/')
+        && !p.contains("//")
+        && p.split('/').all(|c| c != "." && c != "..")
+        && !p.chars().any(char::is_control)
 }
 
 #[cfg(test)]
@@ -448,7 +457,8 @@ mod tests {
             {"id": "office", "home": "/srv/fm-homes/office", "host": "fm-office", "root": "/srv/firstmate", "remote": true, "registry_error": null},
             {"id": "bad-host", "home": "/srv/h", "host": "-oProxyCommand=x", "root": "/srv/fm", "remote": true, "registry_error": null},
             {"id": "bad-path", "home": "/srv/../etc", "host": "fm-b", "root": "/srv/fm", "remote": true, "registry_error": null},
-            {"id": "quoted", "home": "/srv/it's", "host": "fm-c", "root": "/srv/fm", "remote": true, "registry_error": null},
+            {"id": "spaced", "home": "/srv/fm homes/it's", "host": "fm-c", "root": "/srv/fm", "remote": true, "registry_error": null},
+            {"id": "control", "home": "/srv/a\u0007b", "host": "fm-c", "root": "/srv/fm", "remote": true, "registry_error": null},
             {"id": "relative", "home": "homes/x", "host": "fm-d", "root": "/srv/fm", "remote": true, "registry_error": null},
             {"id": "no-host", "home": "/srv/h", "host": null, "root": "/srv/fm", "remote": true, "registry_error": null},
             {"id": "broken", "home": "/srv/h", "host": "fm-e", "root": "/srv/fm", "remote": true, "registry_error": "malformed"}
@@ -457,12 +467,20 @@ mod tests {
         let fleet = parse(&json).unwrap();
         assert_eq!(
             fleet.remote_secondmates,
-            vec![RemoteSecondmate {
-                id: "office".into(),
-                host: "fm-office".into(),
-                root: "/srv/firstmate".into(),
-                home: "/srv/fm-homes/office".into(),
-            }]
+            vec![
+                RemoteSecondmate {
+                    id: "office".into(),
+                    host: "fm-office".into(),
+                    root: "/srv/firstmate".into(),
+                    home: "/srv/fm-homes/office".into(),
+                },
+                RemoteSecondmate {
+                    id: "spaced".into(),
+                    host: "fm-c".into(),
+                    root: "/srv/fm".into(),
+                    home: "/srv/fm homes/it's".into(),
+                }
+            ]
         );
     }
 
@@ -474,13 +492,17 @@ mod tests {
         for bad in ["", "-x", "a b", "a;b", "a/b", "a$b"] {
             assert!(!safe_name(bad), "{bad:?}");
         }
-        for ok in ["/", "/home/me/firstmate-homes/office", "/srv/fm+1@x"] {
-            assert!(safe_remote_path(ok), "{ok}");
-        }
-        for bad in [
-            "", "rel/x", "/a//b", "/a/../b", "/a/./b", "/a b", "/a'b", "/a\nb", "/$HOME",
+        for ok in [
+            "/",
+            "/home/me/firstmate-homes/office",
+            "/srv/fm+1@x",
+            "/home/me/fm homes/office",
+            "/a'b~:,=",
         ] {
-            assert!(!safe_remote_path(bad), "{bad:?}");
+            assert!(fm_on_path(ok), "{ok}");
+        }
+        for bad in ["", "rel/x", "/a//b", "/a/../b", "/a/./b", "/a\nb", "/a\tb"] {
+            assert!(!fm_on_path(bad), "{bad:?}");
         }
     }
 
