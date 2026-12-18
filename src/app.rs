@@ -1104,7 +1104,7 @@ pub fn all_rows<'a>(snap: &'a Snapshot, th: &Thresholds) -> Vec<Row<'a>> {
             }
         })
         .collect();
-    rows.sort_by_key(|r| r.state);
+    rows.sort_by_key(|r| (Stand::of(r.state), r.state));
     let (mut remote, top): (Vec<Row>, Vec<Row>) =
         rows.into_iter().partition(|r| r.worker.is_remote_child());
     if remote.is_empty() {

@@ -3533,6 +3533,27 @@ fn a_selected_project_filters_the_backlog() {
 
 /// The README's picture of the Workers screen.
 #[test]
+fn a_local_only_board_names_each_stand_once_in_order() {
+    utc();
+    let s = stalled();
+    assert!(crowsnest::app::remote_machines(&s).is_empty());
+    let text = draw_light(&s, &app_for(&s), 100, 60);
+    let order = ["NEEDS YOU", "WORKING", "WAITING", "DONE"];
+    let seen: Vec<usize> = text
+        .lines()
+        .filter_map(|l| {
+            let t = l.trim_matches(|c| matches!(c, '"' | '\u{2502}' | ' '));
+            order.iter().position(|h| {
+                t.strip_prefix(h)
+                    .is_some_and(|n| n.trim().parse::<usize>().is_ok())
+            })
+        })
+        .collect();
+    assert!(seen.len() >= 3, "{text}");
+    assert!(seen.windows(2).all(|p| p[0] < p[1]), "{seen:?}\n{text}");
+}
+
+#[test]
 fn readme_workers_100() {
     utc();
     let mut s = stalled();
