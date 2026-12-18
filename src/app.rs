@@ -1573,7 +1573,7 @@ mod tests {
             .iter()
             .map(|r| r.worker.id.as_str())
             .collect();
-        assert_eq!(ids, ["asks", "b-work", "a-done", "idle"]);
+        assert_eq!(ids, ["asks", "b-work", "idle", "a-done"]);
     }
 
     #[test]

@@ -3531,7 +3531,8 @@ fn a_selected_project_filters_the_backlog() {
     assert_eq!(counts, ["1", "1", "3", "1"], "{row}");
 }
 
-/// The README's picture of the Workers screen.
+/// Without remote machines the board still names each stand once, in
+/// the README's order: NEEDS YOU, WORKING, WAITING, DONE.
 #[test]
 fn a_local_only_board_names_each_stand_once_in_order() {
     utc();
@@ -3553,6 +3554,7 @@ fn a_local_only_board_names_each_stand_once_in_order() {
     assert!(seen.windows(2).all(|p| p[0] < p[1]), "{seen:?}\n{text}");
 }
 
+/// The README's picture of the Workers screen.
 #[test]
 fn readme_workers_100() {
     utc();
