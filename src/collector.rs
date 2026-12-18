@@ -10,6 +10,7 @@
 //! | github   | 60 s (`github_seconds`) while a PR, runner or queued job is active, otherwise 5 min; slower when the rate-limit budget would not last to its reset, paused while GitHub refuses for rate limit |
 //! | ↳ history| completed runs every 10 min, or when a watched run finishes; each run's jobs once, kept on disk between starts |
 //! | ↳ runners API | 5 min per repository                                    |
+//! | subagents| 10 s, and at once when the fleet's workers change; each transcript's tail only when it grew |
 //! | quota    | 5 min                                                        |
 //! | remote   | 60 s (`remote_seconds`): each remote second mate's fleet through `fm-on.sh`, and its machine's health over `ssh`, all at once |
 //!
@@ -30,6 +31,7 @@ use crate::sources::{
     host::{self, HostReader},
     remote,
     runners::{self, Discovery},
+    subagents::{self, SubagentRead, SubagentReader},
 };
 use crate::timefmt::now_epoch;
 use std::collections::{BTreeMap, BTreeSet};
@@ -56,6 +58,9 @@ pub struct Config {
     /// at least 5 minutes apart.
     pub github_interval: Duration,
     pub github: bool,
+    /// Claude Code's projects folder, where each Claude worker's subagents
+    /// are read; `None` reads none.
+    pub claude_projects: Option<PathBuf>,
     pub quota: bool,
     pub quota_providers: Vec<String>,
     /// Read the remote second mates the home's registry names.
@@ -652,6 +657,7 @@ pub fn start(cfg: Config, changed: Sender<()>) -> (Shared, Handle) {
     let (gh_tx, gh_rx) = channel();
     let (_, quota_rx) = channel();
     let (remote_tx, remote_rx) = channel();
+    let (subagents_tx, subagents_rx) = channel();
     // The PR URLs the gh tier last set out to read.
     let gh_read: Arc<Mutex<Vec<String>>> = Arc::default();
     // The fleet of the watched home alone, before the remote second mates'
@@ -763,6 +769,10 @@ pub fn start(cfg: Config, changed: Sender<()>) -> (Shared, Handle) {
                         // tiers' own timers keep their single cadence.
                         if pipelines_changed(prev.as_ref(), s.fleet.as_ref()) {
                             let _ = pipe_tx.send(());
+                        }
+                        let targets = |f: Option<&Fleet>| f.map(subagents::targets);
+                        if targets(prev.as_ref()) != targets(s.fleet.as_ref()) {
+                            let _ = subagents_tx.send(());
                         }
                         if has_new_prs(&s, &gh_read.lock().unwrap()) {
                             let _ = gh_tx.send(());
@@ -941,6 +951,30 @@ pub fn start(cfg: Config, changed: Sender<()>) -> (Shared, Handle) {
         );
     }
 
+    // Subagents of the Claude workers.
+    if let Some(root) = cfg.claude_projects.clone() {
+        let shared = shared.clone();
+        let mut reader = SubagentReader::new(root);
+        spawn_tier(
+            "subagents",
+            shared.clone(),
+            changed.clone(),
+            subagents_rx,
+            paused.clone(),
+            || Duration::from_secs(10),
+            move |_| {
+                let targets = {
+                    let s = shared.lock().unwrap();
+                    s.fleet.as_ref().map(subagents::targets).unwrap_or_default()
+                };
+                let read = reader.read(&targets);
+                let r = subagents_read(&read, targets.len());
+                shared.lock().unwrap().subagents = read.subagents;
+                r
+            },
+        );
+    }
+
     // Agent usage windows.
     if cfg.quota {
         let (shared, providers) = (shared.clone(), cfg.quota_providers.clone());
@@ -1042,6 +1076,18 @@ fn item_read(errors: Vec<String>, total: usize) -> Read {
         Read::from_errors(errors, Vec::new())
     } else {
         Read::from_errors(Vec::new(), errors)
+    }
+}
+
+/// What the subagent tier read: it fails outright only when every worker
+/// could not be read, and is partial when some worker or subagent could not.
+fn subagents_read(read: &SubagentRead, total: usize) -> Read {
+    if read.failed > 0 && read.failed == total {
+        Read::Failed(read.errors.join("; "))
+    } else if !read.errors.is_empty() {
+        Read::Partial(read.errors.join("; "))
+    } else {
+        Read::Ok
     }
 }
 
@@ -1160,6 +1206,13 @@ pub fn collect_once(cfg: &Config) -> Snapshot {
         }
     }
     note(&mut s, "nm", item_read(errors, total));
+    if let Some(root) = &cfg.claude_projects {
+        let targets = s.fleet.as_ref().map(subagents::targets).unwrap_or_default();
+        let read = SubagentReader::new(root.clone()).read(&targets);
+        let r = subagents_read(&read, targets.len());
+        s.subagents = read.subagents;
+        note(&mut s, "subagents", r);
+    }
     if cfg.github {
         let urls = sources::pr_urls(s.fleet.as_ref(), &s.pipelines);
         let mut state = GhState::new(cfg.history_dir.clone());

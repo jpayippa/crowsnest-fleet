@@ -2,7 +2,7 @@
 source: tests/render.rs
 expression: term.backend()
 ---
-"╭ ¹crowsnest firstmate @ deckhand ────────────────────── 14:27:06 ↻ read 40s ago · changed 47s ago ╮"
+"╭ ¹crowsnest · Workers firstmate @ deckhand ──────────── 14:27:06 ↻ read 40s ago · changed 47s ago ╮"
 "│  ? 1 asking you    ◐ 3 working   ✓ 0 done   ○ 2 idle   ⚑ 8 held calls (oldest 8d)                │"
 "├──────────────────────────────────────────────────────────────────────────────────────────────────┤"
 "│   STATE      TASK                  PROJECT        PIPELINE  STEP            PR · CI          AGE │"
@@ -29,10 +29,10 @@ expression: term.backend()
 "│ next pantry-release-0-4-0 - Next: pantry release 0 4 0                                           │"
 "╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"
 "╭ ²RUNNERS ✓ moving ──────── q1 ╮╭ ³HOST ─────────────────────────╮╭ ⁴USAGE ───────────── 3 hidden ╮"
-"│ ◐ pantry   ✓ moving 8m/40m ↺2 ││ load 3.42 2.95 2.71  16 cpu    ││ session           ━━────  41% │"
-"│   └ Lint wait 6m → 14:58      ││ mem  ━━━━━━──  72% 9.0G avail  ││ week              ━━────  35% │"
-"│ ○ bookshop idle               ││ swap ━━──────  25% 6.0G free   ││ Fable week        ━─────  11% │"
+"│ ◐ pantry   ✓ moving 8m/40m ↺2 ││ load 3.42 2.95 2.71  16 cpu    ││ session     ━━━━━─────│─  41% │"
+"│   └ Lint wait 6m → 14:58      ││ mem  ━━━━━━──  72% 9.0G avail  ││ week        ━━━━─────│──  35% │"
+"│ ○ bookshop idle               ││ swap ━━──────  25% 6.0G free   ││ Fable week  ━────────│──  11% │"
 "│                               ││ disk / 61%  /home 78%          ││                               │"
 "│                               ││ psi  mem 0.4%  cpu 6.1%        ││                               │"
 "╰───────────────────────────────╯╰────────────────────────────────╯╰───────────────────────────────╯"
-" ↑↓  select  ⏎  detail  tab  runners  o  options  ?  help  q  quit            nm 9s gh 25s quota 2m "
+" ↑↓  select  ⏎  detail  tab  runners  s  fleet  ?  help  q  quit              nm 9s gh 25s quota 2m "

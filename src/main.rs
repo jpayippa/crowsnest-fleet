@@ -5,6 +5,7 @@ use crowsnest::app::{App, ConfigStatus, DEFAULT_READ_OVERDUE_SECS};
 use crowsnest::collector::{self, Config};
 use crowsnest::config::{self, Loaded, Overrides, Setting, Settings, inside};
 use crowsnest::keys::{self, Mode};
+use crowsnest::sources::subagents;
 use crowsnest::timefmt::now_epoch;
 use crowsnest::ui::{self, View, theme::Theme};
 use ratatui::crossterm::event::{self, Event, KeyEventKind};
@@ -52,6 +53,12 @@ struct Args {
     /// file's].
     #[arg(long, value_name = "MIN")]
     wait_grace_minutes: Option<u64>,
+
+    /// Minutes since a subagent's transcript was last written within which
+    /// an unfinished subagent counts as running [default: 2, or the config
+    /// file's].
+    #[arg(long, value_name = "MIN")]
+    subagent_running_minutes: Option<u64>,
 
     /// Seconds between fleet snapshots, each of which costs a few CPU-seconds
     /// [default: 60, or the config file's; at least 10].
@@ -177,6 +184,10 @@ fn overrides(args: &Args) -> Overrides {
         (Setting::StaleMinutes, args.stale_minutes),
         (Setting::ParkedMinutes, args.parked_minutes),
         (Setting::WaitGraceMinutes, args.wait_grace_minutes),
+        (
+            Setting::SubagentRunningMinutes,
+            args.subagent_running_minutes,
+        ),
         (Setting::RunnerSilentMinutes, args.runner_silent_minutes),
         (
             Setting::RunnerOverdueFactor,
@@ -277,6 +288,10 @@ fn config(
         pipeline_interval: pipeline_interval(settings),
         github_interval: github_interval(settings),
         github: !args.no_github,
+        claude_projects: subagents::projects_root(
+            std::env::var_os("CLAUDE_CONFIG_DIR").as_deref(),
+            home().as_deref(),
+        ),
         quota: !args.no_quota,
         quota_providers: args.quota_providers.clone(),
         remote: !args.no_remote,

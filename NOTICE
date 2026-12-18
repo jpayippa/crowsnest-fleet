@@ -10,6 +10,10 @@ kept unchanged, and this modified version is offered under the same terms.
 It is kept in a private repository and is not part of the upstream project;
 report problems with it here, not upstream.
 
+It is based on upstream crowsnest 0.2.0 (upstream commit 408e6a1, "Release
+0.2.0"), merged in with its history, so later upstream releases can be
+merged the same way.
+
 Changes from the original:
 
 - Remote second mates. For every remote second mate the watched firstmate
@@ -23,3 +27,6 @@ Changes from the original:
   src/exec.rs, a "remote" collector tier, the --remote-interval and
   --no-remote options and the refresh.remote_seconds setting, the footer's
   `remote` age and `remote !` marker, and tests and documentation for them.
+  A remote worker's no-mistakes pipeline and its subagents (upstream 0.2.0)
+  run on its own machine, so neither is read here, and a local task of the
+  same id never lends it its pipeline or subagents.

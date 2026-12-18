@@ -1,9 +1,8 @@
 ---
 source: tests/render.rs
-assertion_line: 1273
 expression: "draw(&s, &app, 100, 34).backend()"
 ---
-"╭ ¹crowsnest firstmate @ deckhand ────────────────────── 14:27:06 ↻ read 40s ago · changed 47s ago ╮"
+"╭ ¹crowsnest · Workers firstmate @ deckhand ──────────── 14:27:06 ↻ read 40s ago · changed 47s ago ╮"
 "│  ? 1 asking you    ◐ 3 working   ✓ 0 done   ○ 2 idle   ⚑ 8 held calls (oldest 8d)                │"
 "├──────────────────────────────────────────────────────────────────────────────────────────────────┤"
 "│   STATE      TASK                  PROJECT        PIPELINE  STEP            PR · CI          AGE │"
@@ -30,10 +29,10 @@ expression: "draw(&s, &app, 100, 34).backend()"
 "│ next pantry-release-0-4-0 - Next: pantry release 0 4 0                                           │"
 "╰──────────────────────────────────────────────────────────────────────────────────────────────────╯"
 "╭ ³HOST ─────────────────────────────────────────╮╭ ⁴USAGE ────────────────────────────── 1 hidden ╮"
-"│ load 3.42 2.95 2.71  16 cpu                    ││ claude session        ━━────  41%  ↻ 15:20     │"
-"│ mem  ━━━━━━━━━━━━────  72% 9.0G avail          ││ claude week           ━━────  35%  ↻ Sat 02:00 │"
-"│ swap ━━━━────────────  25% 6.0G free           ││ claude Fable week     ━─────  11%  ↻ Sat 01:59 │"
+"│ load 3.42 2.95 2.71  16 cpu                    ││ claude session        ━━───│  41%  ↻ 15:20     │"
+"│ mem  ━━━━━━━━━━━━────  72% 9.0G avail          ││ claude week           ━━──│─  35%  ↻ Sat 02:00 │"
+"│ swap ━━━━────────────  25% 6.0G free           ││ claude Fable week     ━───│─  11%  ↻ Sat 01:59 │"
 "│ disk / 61%  /home 78%                          ││ copilot completions   ━─────   9%  ↻ Tue 00:00 │"
 "│ psi  mem 0.4%  cpu 6.1%                        ││ copilot chat          ──────   0%  ↻ Tue 00:00 │"
 "╰────────────────────────────────────────────────╯╰────────────────────────────────────────────────╯"
-" ↑↓  select  ⏎  detail  o  options  ?  help  q  quit         hidden ²runners  nm 9s gh 25s quota 2m "
+" ↑↓  select  ⏎  detail  s  fleet  ?  help  q  quit           hidden ²runners  nm 9s gh 25s quota 2m "

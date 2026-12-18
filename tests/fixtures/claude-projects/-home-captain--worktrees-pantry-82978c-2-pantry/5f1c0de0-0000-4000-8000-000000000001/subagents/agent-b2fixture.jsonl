@@ -1,0 +1,3 @@
+{"type":"user","timestamp":"2026-11-19T14:05:01.000Z","agentId":"b2fixture","message":{"role":"user","content":"(synthetic subagent prompt)"}}
+{"type":"assistant","timestamp":"2026-11-19T14:06:00.000Z","agentId":"b2fixture","message":{"model":"claude-sonnet-5","content":[{"type":"text","text":"(synthetic)"}],"usage":{"input_tokens":5,"cache_creation_input_tokens":2000,"cache_read_input_tokens":40000,"output_tokens":800}}}
+{"type":"assistant","timestamp":"2026-11-19T14:07:00.000Z","agentId":"b2fixture","message":{"model":"claude-sonnet-5","content":[{"type":"text","text":"(cut mid-wr
